@@ -16,54 +16,92 @@ class StudentShell extends StatefulWidget {
 class _StudentShellState extends State<StudentShell> {
   int _selectedIndex = 0;
 
-  final List<Widget> _screens = const [
-    StudentDashboardScreen(),
-    StudentLabsScreen(),
-    StudentChatbotScreen(),
-    StudentProfileScreen(),
-  ];
-
   void _changeScreen(int index) {
+    if (index == _selectedIndex) {
+      return;
+    }
+
     setState(() {
       _selectedIndex = index;
     });
   }
 
+  List<Widget> get _screens {
+    return [
+      StudentDashboardScreen(
+        onOpenLabs: () => _changeScreen(1),
+        onOpenChatbot: () => _changeScreen(2),
+        onOpenProfile: () => _changeScreen(3),
+      ),
+      const StudentLabsScreen(),
+      const StudentChatbotScreen(),
+      const StudentProfileScreen(),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: IndexedStack(
-        index: _selectedIndex,
-        children: _screens,
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedIndex,
-        onDestinationSelected: _changeScreen,
-        indicatorColor: AppColors.student.withValues(
-          alpha: 0.14,
+    return PopScope(
+      canPop: _selectedIndex == 0,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) {
+          return;
+        }
+
+        if (_selectedIndex != 0) {
+          _changeScreen(0);
+        }
+      },
+      child: Scaffold(
+        body: IndexedStack(
+          index: _selectedIndex,
+          children: _screens,
         ),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded),
-            label: 'Home',
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _selectedIndex,
+          onDestinationSelected: _changeScreen,
+          indicatorColor: AppColors.student.withValues(
+            alpha: 0.14,
           ),
-          NavigationDestination(
-            icon: Icon(Icons.science_outlined),
-            selectedIcon: Icon(Icons.science_rounded),
-            label: 'Labs',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.smart_toy_outlined),
-            selectedIcon: Icon(Icons.smart_toy_rounded),
-            label: 'AI Chat',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline_rounded),
-            selectedIcon: Icon(Icons.person_rounded),
-            label: 'Profile',
-          ),
-        ],
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(
+                Icons.home_outlined,
+              ),
+              selectedIcon: Icon(
+                Icons.home_rounded,
+              ),
+              label: 'Home',
+            ),
+            NavigationDestination(
+              icon: Icon(
+                Icons.science_outlined,
+              ),
+              selectedIcon: Icon(
+                Icons.science_rounded,
+              ),
+              label: 'Labs',
+            ),
+            NavigationDestination(
+              icon: Icon(
+                Icons.smart_toy_outlined,
+              ),
+              selectedIcon: Icon(
+                Icons.smart_toy_rounded,
+              ),
+              label: 'AI Chat',
+            ),
+            NavigationDestination(
+              icon: Icon(
+                Icons.person_outline_rounded,
+              ),
+              selectedIcon: Icon(
+                Icons.person_rounded,
+              ),
+              label: 'Profile',
+            ),
+          ],
+        ),
       ),
     );
   }
