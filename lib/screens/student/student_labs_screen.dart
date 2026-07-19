@@ -4,7 +4,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../models/student_practical.dart';
-import '../../services/student_practical_service.dart';
+import '../../repositories/practical_repository.dart';
 
 class StudentLabsScreen extends StatefulWidget {
   const StudentLabsScreen({super.key});
@@ -14,8 +14,8 @@ class StudentLabsScreen extends StatefulWidget {
 }
 
 class _StudentLabsScreenState extends State<StudentLabsScreen> {
-  final StudentPracticalService _practicalService =
-  StudentPracticalService();
+  final PracticalRepository _practicalRepository =
+  PracticalRepository();
 
   String _selectedSubject = 'All';
 
@@ -43,7 +43,7 @@ class _StudentLabsScreenState extends State<StudentLabsScreen> {
       StudentPractical practical,
       ) async {
     try {
-      await _practicalService.startPractical(practical);
+      await _practicalRepository.startPractical(practical);
 
       if (!mounted) {
         return;
@@ -78,7 +78,7 @@ class _StudentLabsScreenState extends State<StudentLabsScreen> {
   Widget build(BuildContext context) {
     return SafeArea(
       child: StreamBuilder<List<StudentPractical>>(
-        stream: _practicalService.watchStudentPracticals(),
+        stream: _practicalRepository.watchAssignedPracticals(),
         builder: (context, snapshot) {
           if (snapshot.connectionState ==
               ConnectionState.waiting) {
