@@ -43,15 +43,19 @@ class PracticalRepository {
       practicals.sort(
             (first, second) => first.practicalTitle
             .toLowerCase()
-            .compareTo(second.practicalTitle.toLowerCase()),
+            .compareTo(
+          second.practicalTitle.toLowerCase(),
+        ),
       );
 
       return practicals;
     });
   }
 
-  Future<Practical?> getPractical(String practicalId) async {
-    if (practicalId.isEmpty) {
+  Future<Practical?> getPractical(
+      String practicalId,
+      ) async {
+    if (practicalId.trim().isEmpty) {
       return null;
     }
 
@@ -71,10 +75,13 @@ class PracticalRepository {
     required String practicalId,
     required String title,
   }) async {
-    if (practicalId.isNotEmpty) {
+    final cleanPracticalId = practicalId.trim();
+    final cleanTitle = title.trim();
+
+    if (cleanPracticalId.isNotEmpty) {
       final directDocument = await _firestore
           .collection('practical_content')
-          .doc(practicalId)
+          .doc(cleanPracticalId)
           .get();
 
       if (directDocument.exists) {
@@ -85,9 +92,16 @@ class PracticalRepository {
       }
     }
 
+    if (cleanTitle.isEmpty) {
+      return null;
+    }
+
     final titleQuery = await _firestore
         .collection('practical_content')
-        .where('title', isEqualTo: title)
+        .where(
+      'title',
+      isEqualTo: cleanTitle,
+    )
         .limit(1)
         .get();
 
@@ -100,6 +114,15 @@ class PracticalRepository {
     return PracticalContent.fromMap(
       id: document.id,
       data: document.data(),
+    );
+  }
+
+  Future<PracticalContent?> loadContent(
+      StudentPractical practical,
+      ) async {
+    return getPracticalContent(
+      practicalId: practical.practicalId,
+      title: practical.practicalTitle,
     );
   }
 
@@ -133,19 +156,25 @@ class PracticalRepository {
         .collection('student_practicals')
         .doc(practical.id);
 
-    batch.update(studentPracticalReference, {
-      'status': 'Completed',
-      'completedAt': FieldValue.serverTimestamp(),
-    });
+    batch.update(
+      studentPracticalReference,
+      {
+        'status': 'Completed',
+        'completedAt': FieldValue.serverTimestamp(),
+      },
+    );
 
-    if (practical.assignmentId.isNotEmpty) {
+    if (practical.assignmentId.trim().isNotEmpty) {
       final assignmentReference = _firestore
           .collection('assignments')
           .doc(practical.assignmentId);
 
-      batch.update(assignmentReference, {
-        'status': 'Completed',
-      });
+      batch.update(
+        assignmentReference,
+        {
+          'status': 'Completed',
+        },
+      );
     }
 
     await batch.commit();
@@ -175,10 +204,14 @@ class PracticalRepository {
 }
 
 class PracticalRepositoryException implements Exception {
-  const PracticalRepositoryException(this.message);
+  const PracticalRepositoryException(
+      this.message,
+      );
 
   final String message;
 
   @override
-  String toString() => message;
+  String toString() {
+    return message;
+  }
 }
