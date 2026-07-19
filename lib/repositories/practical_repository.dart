@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../models/practical.dart';
 import '../models/practical_content.dart';
 import '../models/student_practical.dart';
+import '../models/vr_scenario.dart';
 
 class PracticalRepository {
   PracticalRepository({
@@ -55,13 +56,15 @@ class PracticalRepository {
   Future<Practical?> getPractical(
       String practicalId,
       ) async {
-    if (practicalId.trim().isEmpty) {
+    final cleanPracticalId = practicalId.trim();
+
+    if (cleanPracticalId.isEmpty) {
       return null;
     }
 
     final document = await _firestore
         .collection('practicals')
-        .doc(practicalId)
+        .doc(cleanPracticalId)
         .get();
 
     if (!document.exists) {
@@ -126,6 +129,39 @@ class PracticalRepository {
     );
   }
 
+  Future<VrScenario?> getVrScenario(
+      StudentPractical practical,
+      ) async {
+    final cleanPracticalId = practical.practicalId.trim();
+
+    if (cleanPracticalId.isEmpty) {
+      return null;
+    }
+
+    final snapshot = await _firestore
+        .collection('vr_scenarios')
+        .where(
+      'practicalId',
+      isEqualTo: cleanPracticalId,
+    )
+        .limit(1)
+        .get();
+
+    if (snapshot.docs.isEmpty) {
+      return null;
+    }
+
+    final scenario = VrScenario.fromFirestore(
+      snapshot.docs.first,
+    );
+
+    if (!scenario.isActive) {
+      return null;
+    }
+
+    return scenario;
+  }
+
   Future<void> startPractical(
       StudentPractical practical,
       ) async {
@@ -164,10 +200,13 @@ class PracticalRepository {
       },
     );
 
-    if (practical.assignmentId.trim().isNotEmpty) {
+    final cleanAssignmentId =
+    practical.assignmentId.trim();
+
+    if (cleanAssignmentId.isNotEmpty) {
       final assignmentReference = _firestore
           .collection('assignments')
-          .doc(practical.assignmentId);
+          .doc(cleanAssignmentId);
 
       batch.update(
         assignmentReference,

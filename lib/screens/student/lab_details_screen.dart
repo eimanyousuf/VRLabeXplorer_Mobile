@@ -8,6 +8,7 @@ import '../../core/widgets/section_card.dart';
 import '../../models/practical_content.dart';
 import '../../models/student_practical.dart';
 import '../../repositories/practical_repository.dart';
+import 'vr_lab_screen.dart';
 
 class LabDetailsScreen extends StatefulWidget {
   const LabDetailsScreen({
@@ -18,7 +19,9 @@ class LabDetailsScreen extends StatefulWidget {
   final StudentPractical practical;
 
   @override
-  State<LabDetailsScreen> createState() => _LabDetailsScreenState();
+  State<LabDetailsScreen> createState() {
+    return _LabDetailsScreenState();
+  }
 }
 
 class _LabDetailsScreenState extends State<LabDetailsScreen> {
@@ -27,7 +30,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
 
   late final Future<PracticalContent?> _contentFuture;
 
-  bool _isStarting = false;
+  bool _isLaunching = false;
   bool _isCompleting = false;
 
   StudentPractical get practical => widget.practical;
@@ -42,7 +45,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
   }
 
   Color get _subjectColor {
-    switch (practical.subject.toLowerCase()) {
+    switch (practical.subject.trim().toLowerCase()) {
       case 'physics':
         return AppColors.physics;
 
@@ -58,7 +61,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
   }
 
   IconData get _subjectIcon {
-    switch (practical.subject.toLowerCase()) {
+    switch (practical.subject.trim().toLowerCase()) {
       case 'physics':
         return Icons.bolt_rounded;
 
@@ -85,17 +88,36 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
     return AppColors.info;
   }
 
-  Future<void> _startPractical() async {
-    if (_isStarting) {
+  String get _launchButtonText {
+    if (practical.isCompleted) {
+      return 'Review VR Lab';
+    }
+
+    if (practical.isInProgress) {
+      return 'Continue VR Lab';
+    }
+
+    return 'Launch VR Lab';
+  }
+
+  Future<void> _launchVrPractical() async {
+    if (_isLaunching) {
       return;
     }
 
     setState(() {
-      _isStarting = true;
+      _isLaunching = true;
     });
 
     try {
-      await _practicalRepository.startPractical(
+      if (practical.isPending) {
+        await _practicalRepository.startPractical(
+          practical,
+        );
+      }
+
+      final scenario =
+      await _practicalRepository.getVrScenario(
         practical,
       );
 
@@ -103,62 +125,88 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
         return;
       }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Practical started successfully.',
+      if (scenario == null) {
+        _showMessage(
+          'No active VR scenario is available for this practical.',
+        );
+        return;
+      }
+
+      if (scenario.resolvedUrl.trim().isEmpty) {
+        _showMessage(
+          'The VR scenario link is missing.',
+        );
+        return;
+      }
+
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => VrLabScreen(
+            practical: practical,
+            scenario: scenario,
           ),
         ),
       );
+    } on PracticalRepositoryException catch (error) {
+      if (!mounted) {
+        return;
+      }
 
-      // VR launch screen will be connected later.
+      _showMessage(
+        error.message,
+        isError: true,
+      );
     } catch (error) {
       if (!mounted) {
         return;
       }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString()),
-          backgroundColor: AppColors.error,
-        ),
+      _showMessage(
+        'Unable to launch this VR experiment. '
+            'Please try again.\n$error',
+        isError: true,
       );
     } finally {
       if (mounted) {
         setState(() {
-          _isStarting = false;
+          _isLaunching = false;
         });
       }
     }
   }
 
   Future<void> _completePractical() async {
-    if (_isCompleting) {
+    if (_isCompleting || practical.isCompleted) {
       return;
     }
 
     final shouldComplete = await showDialog<bool>(
       context: context,
-      builder: (context) {
+      builder: (dialogContext) {
         return AlertDialog(
           title: const Text(
             'Complete practical?',
           ),
           content: const Text(
-            'This practical will be marked as completed.',
+            'Confirm that you have completed this virtual '
+                'experiment. Its status will be updated in '
+                'LabeXplorer.',
           ),
           actions: [
             TextButton(
               onPressed: () {
-                Navigator.of(context).pop(false);
+                Navigator.of(dialogContext).pop(false);
               },
               child: const Text('Cancel'),
             ),
-            FilledButton(
+            FilledButton.icon(
               onPressed: () {
-                Navigator.of(context).pop(true);
+                Navigator.of(dialogContext).pop(true);
               },
-              child: const Text('Complete'),
+              icon: const Icon(
+                Icons.check_circle_outline_rounded,
+              ),
+              label: const Text('Complete'),
             ),
           ],
         );
@@ -191,16 +239,24 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
       );
 
       Navigator.of(context).pop();
+    } on PracticalRepositoryException catch (error) {
+      if (!mounted) {
+        return;
+      }
+
+      _showMessage(
+        error.message,
+        isError: true,
+      );
     } catch (error) {
       if (!mounted) {
         return;
       }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString()),
-          backgroundColor: AppColors.error,
-        ),
+      _showMessage(
+        'Unable to complete the practical. '
+            'Please try again.\n$error',
+        isError: true,
       );
     } finally {
       if (mounted) {
@@ -209,6 +265,19 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
         });
       }
     }
+  }
+
+  void _showMessage(
+      String message, {
+        bool isError = false,
+      }) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor:
+        isError ? AppColors.error : null,
+      ),
+    );
   }
 
   @override
@@ -246,13 +315,15 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
               AppSpacing.screenPadding,
               AppSpacing.screenPadding,
               AppSpacing.screenPadding,
-              130,
+              140,
             ),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment:
+              CrossAxisAlignment.start,
               children: [
                 _LabHeader(
                   practical: practical,
+                  content: content,
                   subjectColor: _subjectColor,
                   subjectIcon: _subjectIcon,
                   statusColor: _statusColor,
@@ -260,14 +331,15 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
 
                 const SizedBox(height: 24),
 
-                if (content.theory.isNotEmpty)
+                if (content.theory.trim().isNotEmpty)
                   SectionCard(
                     title: 'Theory',
                     icon: Icons.menu_book_rounded,
                     color: _subjectColor,
                     child: Text(
                       content.theory,
-                      style: AppTextStyles.bodyMedium.copyWith(
+                      style:
+                      AppTextStyles.bodyMedium.copyWith(
                         color: AppColors.textPrimary,
                       ),
                     ),
@@ -280,7 +352,8 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                     color: _subjectColor,
                     child: BulletList(
                       items: content.objectives,
-                      icon: Icons.check_circle_outline_rounded,
+                      icon: Icons
+                          .check_circle_outline_rounded,
                       color: _subjectColor,
                     ),
                   ),
@@ -300,7 +373,8 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                 if (content.procedure.isNotEmpty)
                   SectionCard(
                     title: 'Procedure',
-                    icon: Icons.format_list_numbered_rounded,
+                    icon:
+                    Icons.format_list_numbered_rounded,
                     color: _subjectColor,
                     child: _NumberedList(
                       items: content.procedure,
@@ -311,7 +385,8 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                 if (content.precautions.isNotEmpty)
                   SectionCard(
                     title: 'Precautions',
-                    icon: Icons.health_and_safety_outlined,
+                    icon:
+                    Icons.health_and_safety_outlined,
                     color: AppColors.warning,
                     child: BulletList(
                       items: content.precautions,
@@ -320,27 +395,31 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                     ),
                   ),
 
-                if (content.observations.isNotEmpty)
+                if (content.observations
+                    .trim()
+                    .isNotEmpty)
                   SectionCard(
                     title: 'Observations',
                     icon: Icons.visibility_outlined,
                     color: AppColors.info,
                     child: Text(
                       content.observations,
-                      style: AppTextStyles.bodyMedium.copyWith(
+                      style:
+                      AppTextStyles.bodyMedium.copyWith(
                         color: AppColors.textPrimary,
                       ),
                     ),
                   ),
 
-                if (content.result.isNotEmpty)
+                if (content.result.trim().isNotEmpty)
                   SectionCard(
                     title: 'Result',
                     icon: Icons.fact_check_outlined,
                     color: AppColors.success,
                     child: Text(
                       content.result,
-                      style: AppTextStyles.bodyMedium.copyWith(
+                      style:
+                      AppTextStyles.bodyMedium.copyWith(
                         color: AppColors.textPrimary,
                       ),
                     ),
@@ -352,7 +431,8 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                     icon: Icons.quiz_outlined,
                     color: AppColors.primary,
                     child: _VivaQuestionsList(
-                      questions: content.vivaQuestions,
+                      questions:
+                      content.vivaQuestions,
                     ),
                   ),
               ],
@@ -380,17 +460,18 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
             children: [
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: _isStarting
+                  onPressed: _isLaunching
                       ? null
-                      : _startPractical,
+                      : _launchVrPractical,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: _subjectColor,
                   ),
-                  icon: _isStarting
+                  icon: _isLaunching
                       ? const SizedBox(
-                    width: 19,
-                    height: 19,
-                    child: CircularProgressIndicator(
+                    width: 20,
+                    height: 20,
+                    child:
+                    CircularProgressIndicator(
                       color: Colors.white,
                       strokeWidth: 2.2,
                     ),
@@ -399,25 +480,36 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                     Icons.vrpano_rounded,
                   ),
                   label: Text(
-                    practical.isPending
-                        ? 'Start Lab'
-                        : 'Launch Lab',
+                    _isLaunching
+                        ? 'Opening Lab...'
+                        : _launchButtonText,
                   ),
                 ),
               ),
+
               if (!practical.isCompleted) ...[
                 const SizedBox(width: 12),
                 SizedBox(
+                  width: 56,
                   height: 54,
                   child: OutlinedButton(
                     onPressed: _isCompleting
                         ? null
                         : _completePractical,
+                    style: OutlinedButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      side: const BorderSide(
+                        color: AppColors.success,
+                      ),
+                      foregroundColor:
+                      AppColors.success,
+                    ),
                     child: _isCompleting
                         ? const SizedBox(
-                      width: 19,
-                      height: 19,
-                      child: CircularProgressIndicator(
+                      width: 20,
+                      height: 20,
+                      child:
+                      CircularProgressIndicator(
                         strokeWidth: 2.2,
                       ),
                     )
@@ -438,31 +530,54 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
 class _LabHeader extends StatelessWidget {
   const _LabHeader({
     required this.practical,
+    required this.content,
     required this.subjectColor,
     required this.subjectIcon,
     required this.statusColor,
   });
 
   final StudentPractical practical;
+  final PracticalContent content;
   final Color subjectColor;
   final IconData subjectIcon;
   final Color statusColor;
 
   @override
   Widget build(BuildContext context) {
+    final displayedTitle =
+    content.title.trim().isNotEmpty
+        ? content.title
+        : practical.practicalTitle;
+
+    final displayedSubject =
+    content.subject.trim().isNotEmpty
+        ? content.subject
+        : practical.subject;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
         gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
           colors: [
             subjectColor,
-            subjectColor.withValues(alpha: 0.78),
+            subjectColor.withValues(alpha: 0.76),
           ],
         ),
         borderRadius: BorderRadius.circular(
           AppSpacing.radiusExtraLarge,
         ),
+        boxShadow: [
+          BoxShadow(
+            color: subjectColor.withValues(
+              alpha: 0.22,
+            ),
+            blurRadius: 24,
+            offset: const Offset(0, 12),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -476,7 +591,8 @@ class _LabHeader extends StatelessWidget {
                   color: Colors.white.withValues(
                     alpha: 0.18,
                   ),
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius:
+                  BorderRadius.circular(18),
                 ),
                 child: Icon(
                   subjectIcon,
@@ -492,11 +608,13 @@ class _LabHeader extends StatelessWidget {
                 ),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius:
+                  BorderRadius.circular(20),
                 ),
                 child: Text(
                   practical.status,
-                  style: AppTextStyles.bodySmall.copyWith(
+                  style:
+                  AppTextStyles.bodySmall.copyWith(
                     color: statusColor,
                     fontWeight: FontWeight.w700,
                   ),
@@ -506,59 +624,94 @@ class _LabHeader extends StatelessWidget {
           ),
           const SizedBox(height: 22),
           Text(
-            practical.practicalTitle,
+            displayedTitle,
             style: AppTextStyles.headingLarge.copyWith(
               color: Colors.white,
             ),
           ),
           const SizedBox(height: 9),
           Text(
-            practical.subject.isEmpty
+            displayedSubject.isEmpty
                 ? 'Virtual laboratory'
-                : practical.subject,
+                : displayedSubject,
             style: AppTextStyles.bodyLarge.copyWith(
               color: Colors.white.withValues(
                 alpha: 0.88,
               ),
             ),
           ),
+          if (content.practicalNumber > 0) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Practical ${content.practicalNumber}',
+              style: AppTextStyles.bodySmall.copyWith(
+                color: Colors.white.withValues(
+                  alpha: 0.82,
+                ),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
           const SizedBox(height: 18),
-          Row(
+          Wrap(
+            spacing: 18,
+            runSpacing: 10,
             children: [
-              const Icon(
-                Icons.grade_outlined,
-                color: Colors.white,
-                size: 18,
-              ),
-              const SizedBox(width: 7),
-              Text(
+              _HeaderDetail(
+                icon: Icons.grade_outlined,
+                text:
                 '${practical.totalMarks} marks',
-                style: AppTextStyles.bodySmall.copyWith(
-                  color: Colors.white,
-                ),
               ),
-              if (practical.dueDate.isNotEmpty) ...[
-                const SizedBox(width: 18),
-                const Icon(
-                  Icons.event_outlined,
-                  color: Colors.white,
-                  size: 18,
+              if (practical.dueDate.isNotEmpty)
+                _HeaderDetail(
+                  icon: Icons.event_outlined,
+                  text: practical.dueDate,
                 ),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    practical.dueDate,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyles.bodySmall.copyWith(
-                      color: Colors.white,
-                    ),
-                  ),
+              if (practical.marksObtained != null)
+                _HeaderDetail(
+                  icon:
+                  Icons.workspace_premium_outlined,
+                  text:
+                  '${practical.marksObtained}/${practical.totalMarks}',
                 ),
-              ],
             ],
           ),
         ],
       ),
+    );
+  }
+}
+
+class _HeaderDetail extends StatelessWidget {
+  const _HeaderDetail({
+    required this.icon,
+    required this.text,
+  });
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          icon,
+          color: Colors.white,
+          size: 18,
+        ),
+        const SizedBox(width: 7),
+        Flexible(
+          child: Text(
+            text,
+            overflow: TextOverflow.ellipsis,
+            style: AppTextStyles.bodySmall.copyWith(
+              color: Colors.white,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -580,22 +733,27 @@ class _NumberedList extends StatelessWidget {
             (index) {
           return Padding(
             padding: EdgeInsets.only(
-              bottom: index == items.length - 1 ? 0 : 14,
+              bottom:
+              index == items.length - 1 ? 0 : 14,
             ),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment:
+              CrossAxisAlignment.start,
               children: [
                 Container(
                   width: 28,
                   height: 28,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.12),
+                    color: color.withValues(
+                      alpha: 0.12,
+                    ),
                     shape: BoxShape.circle,
                   ),
                   child: Text(
                     '${index + 1}',
-                    style: AppTextStyles.bodySmall.copyWith(
+                    style:
+                    AppTextStyles.bodySmall.copyWith(
                       color: color,
                       fontWeight: FontWeight.w700,
                     ),
@@ -605,7 +763,8 @@ class _NumberedList extends StatelessWidget {
                 Expanded(
                   child: Text(
                     items[index],
-                    style: AppTextStyles.bodyMedium.copyWith(
+                    style:
+                    AppTextStyles.bodyMedium.copyWith(
                       color: AppColors.textPrimary,
                     ),
                   ),
@@ -627,8 +786,9 @@ class _VivaQuestionsList extends StatefulWidget {
   final List<VivaQuestion> questions;
 
   @override
-  State<_VivaQuestionsList> createState() =>
-      _VivaQuestionsListState();
+  State<_VivaQuestionsList> createState() {
+    return _VivaQuestionsListState();
+  }
 }
 
 class _VivaQuestionsListState
@@ -642,13 +802,14 @@ class _VivaQuestionsListState
         widget.questions.length,
             (index) {
           final viva = widget.questions[index];
+
           final isExpanded =
           _expandedQuestions.contains(index);
 
           return Container(
             margin: EdgeInsets.only(
-              bottom: index ==
-                  widget.questions.length - 1
+              bottom:
+              index == widget.questions.length - 1
                   ? 0
                   : 12,
             ),
@@ -656,6 +817,9 @@ class _VivaQuestionsListState
               color: AppColors.surfaceSoft,
               borderRadius: BorderRadius.circular(
                 AppSpacing.radiusMedium,
+              ),
+              border: Border.all(
+                color: AppColors.border,
               ),
             ),
             child: InkWell(
@@ -678,30 +842,65 @@ class _VivaQuestionsListState
                   CrossAxisAlignment.start,
                   children: [
                     Row(
+                      crossAxisAlignment:
+                      CrossAxisAlignment.start,
                       children: [
+                        Container(
+                          width: 26,
+                          height: 26,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: AppColors.primary
+                                .withValues(
+                              alpha: 0.10,
+                            ),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Text(
+                            '${index + 1}',
+                            style: AppTextStyles.bodySmall
+                                .copyWith(
+                              color: AppColors.primary,
+                              fontWeight:
+                              FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
                         Expanded(
                           child: Text(
                             viva.question,
-                            style:
-                            AppTextStyles.bodyMedium.copyWith(
-                              color: AppColors.textPrimary,
-                              fontWeight: FontWeight.w600,
+                            style: AppTextStyles.bodyMedium
+                                .copyWith(
+                              color:
+                              AppColors.textPrimary,
+                              fontWeight:
+                              FontWeight.w600,
                             ),
                           ),
                         ),
                         Icon(
                           isExpanded
-                              ? Icons.expand_less_rounded
-                              : Icons.expand_more_rounded,
+                              ? Icons
+                              .expand_less_rounded
+                              : Icons
+                              .expand_more_rounded,
                           color: AppColors.primary,
                         ),
                       ],
                     ),
                     if (isExpanded) ...[
                       const SizedBox(height: 12),
-                      Text(
-                        viva.answer,
-                        style: AppTextStyles.bodyMedium,
+                      Padding(
+                        padding:
+                        const EdgeInsets.only(
+                          left: 36,
+                        ),
+                        child: Text(
+                          viva.answer,
+                          style:
+                          AppTextStyles.bodyMedium,
+                        ),
                       ),
                     ],
                   ],
@@ -730,14 +929,24 @@ class _MissingContentView extends StatelessWidget {
           AppSpacing.screenPadding,
         ),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisAlignment:
+          MainAxisAlignment.center,
           children: [
-            const Icon(
-              Icons.description_outlined,
-              size: 58,
-              color: AppColors.textSecondary,
+            Container(
+              width: 94,
+              height: 94,
+              decoration: BoxDecoration(
+                color: AppColors.textSecondary
+                    .withValues(alpha: 0.10),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.description_outlined,
+                size: 48,
+                color: AppColors.textSecondary,
+              ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 20),
             const Text(
               'Content not available',
               style: AppTextStyles.headingMedium,
@@ -771,7 +980,8 @@ class _ErrorView extends StatelessWidget {
           AppSpacing.screenPadding,
         ),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisAlignment:
+          MainAxisAlignment.center,
           children: [
             const Icon(
               Icons.cloud_off_rounded,
