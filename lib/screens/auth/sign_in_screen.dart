@@ -7,6 +7,7 @@ import '../../core/theme/app_text_styles.dart';
 import '../../services/auth_service.dart';
 import '../student/student_shell.dart';
 import '../teacher/teacher_dashboard_screen.dart';
+import 'change_password_screen.dart';
 
 enum UserRole {
   student,
@@ -73,15 +74,14 @@ class _SignInScreenState extends State<SignInScreen> {
       }
 
       if (_isStudent && !userData.passwordChanged) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'You must change your temporary password before continuing.',
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => ChangePasswordScreen(
+              authService: _authService,
             ),
           ),
         );
 
-        // Password-change screen will be connected next.
         return;
       }
 
