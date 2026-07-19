@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "463569384686",
+    "project_id": "vr-labexplorer-e6f8d",
+    "storage_bucket": "vr-labexplorer-e6f8d.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:463569384686:android:56c98c7eb80f31d2efefff",
+        "android_client_info": {
+          "package_name": "com.vrlabexplorer.vrlabexplorer_mobile"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "463569384686-r5uejcvgp6qmein17tmp70494l4civee.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyArHAo0sKcyEHvl-c6QVqz_MwTA9-FeT10"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "463569384686-r5uejcvgp6qmein17tmp70494l4civee.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
