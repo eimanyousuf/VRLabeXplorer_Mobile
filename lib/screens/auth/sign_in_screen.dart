@@ -5,6 +5,8 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../services/auth_service.dart';
+import '../student/student_shell.dart';
+import '../teacher/teacher_dashboard_screen.dart';
 
 enum UserRole {
   student,
@@ -79,27 +81,24 @@ class _SignInScreenState extends State<SignInScreen> {
           ),
         );
 
-        // We will navigate to the password-change screen next.
+        // Password-change screen will be connected next.
         return;
       }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            _isStudent
-                ? 'Student signed in successfully.'
-                : 'Teacher signed in successfully.',
-          ),
-        ),
-      );
+      final Widget destination;
 
-      // Dashboard navigation will be added in the next step.
-      //
-      // Student:
-      // Navigator.of(context).pushReplacement(...)
-      //
-      // Teacher:
-      // Navigator.of(context).pushReplacement(...)
+      if (_isStudent) {
+        destination = const StudentShell();
+      } else {
+        destination = const TeacherDashboardScreen();
+      }
+
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (_) => destination,
+        ),
+            (route) => false,
+      );
     } on FirebaseAuthException catch (error) {
       if (!mounted) {
         return;
