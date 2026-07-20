@@ -31,7 +31,6 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
   late final Future<PracticalContent?> _contentFuture;
 
   bool _isLaunching = false;
-  bool _isCompleting = false;
 
   StudentPractical get practical => widget.practical;
 
@@ -72,7 +71,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
         return Icons.biotech_rounded;
 
       default:
-        return Icons.vrpano_rounded;
+        return Icons.view_in_ar_rounded;
     }
   }
 
@@ -97,7 +96,19 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
       return 'Continue VR Lab';
     }
 
-    return 'Launch VR Lab';
+    return 'Start VR Lab';
+  }
+
+  IconData get _launchButtonIcon {
+    if (practical.isCompleted) {
+      return Icons.replay_rounded;
+    }
+
+    if (practical.isInProgress) {
+      return Icons.play_circle_outline_rounded;
+    }
+
+    return Icons.view_in_ar_rounded;
   }
 
   Future<void> _launchVrPractical() async {
@@ -128,6 +139,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
       if (scenario == null) {
         _showMessage(
           'No active VR scenario is available for this practical.',
+          isError: true,
         );
         return;
       }
@@ -135,6 +147,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
       if (scenario.resolvedUrl.trim().isEmpty) {
         _showMessage(
           'The VR scenario link is missing.',
+          isError: true,
         );
         return;
       }
@@ -162,106 +175,13 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
       }
 
       _showMessage(
-        'Unable to launch this VR experiment. '
-            'Please try again.\n$error',
+        'Unable to launch this VR experiment. Please try again.',
         isError: true,
       );
     } finally {
       if (mounted) {
         setState(() {
           _isLaunching = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _completePractical() async {
-    if (_isCompleting || practical.isCompleted) {
-      return;
-    }
-
-    final shouldComplete = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text(
-            'Complete practical?',
-          ),
-          content: const Text(
-            'Confirm that you have completed this virtual '
-                'experiment. Its status will be updated in '
-                'LabeXplorer.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.of(dialogContext).pop(false);
-              },
-              child: const Text('Cancel'),
-            ),
-            FilledButton.icon(
-              onPressed: () {
-                Navigator.of(dialogContext).pop(true);
-              },
-              icon: const Icon(
-                Icons.check_circle_outline_rounded,
-              ),
-              label: const Text('Complete'),
-            ),
-          ],
-        );
-      },
-    );
-
-    if (shouldComplete != true || !mounted) {
-      return;
-    }
-
-    setState(() {
-      _isCompleting = true;
-    });
-
-    try {
-      await _practicalRepository.completePractical(
-        practical,
-      );
-
-      if (!mounted) {
-        return;
-      }
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Practical marked as completed.',
-          ),
-        ),
-      );
-
-      Navigator.of(context).pop();
-    } on PracticalRepositoryException catch (error) {
-      if (!mounted) {
-        return;
-      }
-
-      _showMessage(
-        error.message,
-        isError: true,
-      );
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-
-      _showMessage(
-        'Unable to complete the practical. '
-            'Please try again.\n$error',
-        isError: true,
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isCompleting = false;
         });
       }
     }
@@ -291,9 +211,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
         builder: (context, snapshot) {
           if (snapshot.connectionState ==
               ConnectionState.waiting) {
-            return const Center(
-              child: CircularProgressIndicator(),
-            );
+            return const _LoadingView();
           }
 
           if (snapshot.hasError) {
@@ -307,6 +225,8 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
           if (content == null) {
             return _MissingContentView(
               practical: practical,
+              subjectColor: _subjectColor,
+              subjectIcon: _subjectIcon,
             );
           }
 
@@ -315,7 +235,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
               AppSpacing.screenPadding,
               AppSpacing.screenPadding,
               AppSpacing.screenPadding,
-              140,
+              120,
             ),
             child: Column(
               crossAxisAlignment:
@@ -341,6 +261,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                       style:
                       AppTextStyles.bodyMedium.copyWith(
                         color: AppColors.textPrimary,
+                        height: 1.55,
                       ),
                     ),
                   ),
@@ -352,8 +273,8 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                     color: _subjectColor,
                     child: BulletList(
                       items: content.objectives,
-                      icon: Icons
-                          .check_circle_outline_rounded,
+                      icon:
+                      Icons.check_circle_outline_rounded,
                       color: _subjectColor,
                     ),
                   ),
@@ -407,6 +328,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                       style:
                       AppTextStyles.bodyMedium.copyWith(
                         color: AppColors.textPrimary,
+                        height: 1.55,
                       ),
                     ),
                   ),
@@ -421,6 +343,7 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                       style:
                       AppTextStyles.bodyMedium.copyWith(
                         color: AppColors.textPrimary,
+                        height: 1.55,
                       ),
                     ),
                   ),
@@ -428,13 +351,19 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
                 if (content.vivaQuestions.isNotEmpty)
                   SectionCard(
                     title: 'Viva Questions',
-                    icon: Icons.quiz_outlined,
+                    icon: Icons.question_answer_outlined,
                     color: AppColors.primary,
                     child: _VivaQuestionsList(
                       questions:
                       content.vivaQuestions,
                     ),
                   ),
+
+                const SizedBox(height: 4),
+
+                _CompletionNotice(
+                  isCompleted: practical.isCompleted,
+                ),
               ],
             ),
           );
@@ -448,78 +377,57 @@ class _LabDetailsScreenState extends State<LabDetailsScreen> {
             AppSpacing.screenPadding,
             14,
           ),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: AppColors.surface,
-            border: Border(
+            border: const Border(
               top: BorderSide(
                 color: AppColors.border,
               ),
             ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(
+                  alpha: 0.06,
+                ),
+                blurRadius: 16,
+                offset: const Offset(0, -5),
+              ),
+            ],
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: _isLaunching
-                      ? null
-                      : _launchVrPractical,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _subjectColor,
-                  ),
-                  icon: _isLaunching
-                      ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child:
-                    CircularProgressIndicator(
-                      color: Colors.white,
-                      strokeWidth: 2.2,
-                    ),
-                  )
-                      : const Icon(
-                    Icons.vrpano_rounded,
-                  ),
-                  label: Text(
-                    _isLaunching
-                        ? 'Opening Lab...'
-                        : _launchButtonText,
+          child: SizedBox(
+            height: 54,
+            child: ElevatedButton.icon(
+              onPressed: _isLaunching
+                  ? null
+                  : _launchVrPractical,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _subjectColor,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(
+                    AppSpacing.radiusLarge,
                   ),
                 ),
               ),
-
-              if (!practical.isCompleted) ...[
-                const SizedBox(width: 12),
-                SizedBox(
-                  width: 56,
-                  height: 54,
-                  child: OutlinedButton(
-                    onPressed: _isCompleting
-                        ? null
-                        : _completePractical,
-                    style: OutlinedButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      side: const BorderSide(
-                        color: AppColors.success,
-                      ),
-                      foregroundColor:
-                      AppColors.success,
-                    ),
-                    child: _isCompleting
-                        ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child:
-                      CircularProgressIndicator(
-                        strokeWidth: 2.2,
-                      ),
-                    )
-                        : const Icon(
-                      Icons.check_rounded,
-                    ),
-                  ),
+              icon: _isLaunching
+                  ? const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  color: Colors.white,
+                  strokeWidth: 2.2,
                 ),
-              ],
-            ],
+              )
+                  : Icon(
+                _launchButtonIcon,
+                color: Colors.white,
+              ),
+              label: Text(
+                _isLaunching
+                    ? 'Opening Lab...'
+                    : _launchButtonText,
+              ),
+            ),
           ),
         ),
       ),
@@ -563,7 +471,9 @@ class _LabHeader extends StatelessWidget {
           end: Alignment.bottomRight,
           colors: [
             subjectColor,
-            subjectColor.withValues(alpha: 0.76),
+            subjectColor.withValues(
+              alpha: 0.74,
+            ),
           ],
         ),
         borderRadius: BorderRadius.circular(
@@ -579,101 +489,132 @@ class _LabHeader extends StatelessWidget {
           ),
         ],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Stack(
         children: [
-          Row(
+          Positioned(
+            right: -24,
+            bottom: -30,
+            child: Icon(
+              subjectIcon,
+              size: 140,
+              color: Colors.white.withValues(
+                alpha: 0.08,
+              ),
+            ),
+          ),
+          Column(
+            crossAxisAlignment:
+            CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 58,
-                height: 58,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(
-                    alpha: 0.18,
+              Row(
+                crossAxisAlignment:
+                CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 58,
+                    height: 58,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(
+                        alpha: 0.18,
+                      ),
+                      borderRadius:
+                      BorderRadius.circular(18),
+                    ),
+                    child: Icon(
+                      subjectIcon,
+                      color: Colors.white,
+                      size: 32,
+                    ),
                   ),
-                  borderRadius:
-                  BorderRadius.circular(18),
-                ),
-                child: Icon(
-                  subjectIcon,
+
+                  const Spacer(),
+
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius:
+                      BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      practical.status,
+                      style:
+                      AppTextStyles.bodySmall.copyWith(
+                        color: statusColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 22),
+
+              Text(
+                displayedTitle,
+                style:
+                AppTextStyles.headingLarge.copyWith(
                   color: Colors.white,
-                  size: 32,
+                  height: 1.2,
                 ),
               ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 7,
+
+              const SizedBox(height: 9),
+
+              Text(
+                displayedSubject.isEmpty
+                    ? 'Virtual laboratory'
+                    : displayedSubject,
+                style:
+                AppTextStyles.bodyLarge.copyWith(
+                  color: Colors.white.withValues(
+                    alpha: 0.88,
+                  ),
                 ),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius:
-                  BorderRadius.circular(20),
-                ),
-                child: Text(
-                  practical.status,
+              ),
+
+              if (content.practicalNumber > 0) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Practical ${content.practicalNumber}',
                   style:
                   AppTextStyles.bodySmall.copyWith(
-                    color: statusColor,
-                    fontWeight: FontWeight.w700,
+                    color: Colors.white.withValues(
+                      alpha: 0.82,
+                    ),
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
+              ],
+
+              const SizedBox(height: 18),
+
+              Wrap(
+                spacing: 18,
+                runSpacing: 10,
+                children: [
+                  _HeaderDetail(
+                    icon: Icons.grade_outlined,
+                    text:
+                    '${practical.totalMarks} marks',
+                  ),
+                  if (practical.dueDate.isNotEmpty)
+                    _HeaderDetail(
+                      icon: Icons.event_outlined,
+                      text: practical.dueDate,
+                    ),
+                  if (practical.marksObtained != null)
+                    _HeaderDetail(
+                      icon: Icons
+                          .workspace_premium_outlined,
+                      text:
+                      '${practical.marksObtained}/${practical.totalMarks}',
+                    ),
+                ],
               ),
-            ],
-          ),
-          const SizedBox(height: 22),
-          Text(
-            displayedTitle,
-            style: AppTextStyles.headingLarge.copyWith(
-              color: Colors.white,
-            ),
-          ),
-          const SizedBox(height: 9),
-          Text(
-            displayedSubject.isEmpty
-                ? 'Virtual laboratory'
-                : displayedSubject,
-            style: AppTextStyles.bodyLarge.copyWith(
-              color: Colors.white.withValues(
-                alpha: 0.88,
-              ),
-            ),
-          ),
-          if (content.practicalNumber > 0) ...[
-            const SizedBox(height: 8),
-            Text(
-              'Practical ${content.practicalNumber}',
-              style: AppTextStyles.bodySmall.copyWith(
-                color: Colors.white.withValues(
-                  alpha: 0.82,
-                ),
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-          const SizedBox(height: 18),
-          Wrap(
-            spacing: 18,
-            runSpacing: 10,
-            children: [
-              _HeaderDetail(
-                icon: Icons.grade_outlined,
-                text:
-                '${practical.totalMarks} marks',
-              ),
-              if (practical.dueDate.isNotEmpty)
-                _HeaderDetail(
-                  icon: Icons.event_outlined,
-                  text: practical.dueDate,
-                ),
-              if (practical.marksObtained != null)
-                _HeaderDetail(
-                  icon:
-                  Icons.workspace_premium_outlined,
-                  text:
-                  '${practical.marksObtained}/${practical.totalMarks}',
-                ),
             ],
           ),
         ],
@@ -702,13 +643,10 @@ class _HeaderDetail extends StatelessWidget {
           size: 18,
         ),
         const SizedBox(width: 7),
-        Flexible(
-          child: Text(
-            text,
-            overflow: TextOverflow.ellipsis,
-            style: AppTextStyles.bodySmall.copyWith(
-              color: Colors.white,
-            ),
+        Text(
+          text,
+          style: AppTextStyles.bodySmall.copyWith(
+            color: Colors.white,
           ),
         ),
       ],
@@ -741,8 +679,8 @@ class _NumberedList extends StatelessWidget {
               CrossAxisAlignment.start,
               children: [
                 Container(
-                  width: 28,
-                  height: 28,
+                  width: 30,
+                  height: 30,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: color.withValues(
@@ -766,6 +704,7 @@ class _NumberedList extends StatelessWidget {
                     style:
                     AppTextStyles.bodyMedium.copyWith(
                       color: AppColors.textPrimary,
+                      height: 1.5,
                     ),
                   ),
                 ),
@@ -846,8 +785,8 @@ class _VivaQuestionsListState
                       CrossAxisAlignment.start,
                       children: [
                         Container(
-                          width: 26,
-                          height: 26,
+                          width: 27,
+                          height: 27,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
                             color: AppColors.primary
@@ -858,7 +797,8 @@ class _VivaQuestionsListState
                           ),
                           child: Text(
                             '${index + 1}',
-                            style: AppTextStyles.bodySmall
+                            style:
+                            AppTextStyles.bodySmall
                                 .copyWith(
                               color: AppColors.primary,
                               fontWeight:
@@ -870,7 +810,8 @@ class _VivaQuestionsListState
                         Expanded(
                           child: Text(
                             viva.question,
-                            style: AppTextStyles.bodyMedium
+                            style:
+                            AppTextStyles.bodyMedium
                                 .copyWith(
                               color:
                               AppColors.textPrimary,
@@ -881,10 +822,8 @@ class _VivaQuestionsListState
                         ),
                         Icon(
                           isExpanded
-                              ? Icons
-                              .expand_less_rounded
-                              : Icons
-                              .expand_more_rounded,
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
                           color: AppColors.primary,
                         ),
                       ],
@@ -894,12 +833,15 @@ class _VivaQuestionsListState
                       Padding(
                         padding:
                         const EdgeInsets.only(
-                          left: 36,
+                          left: 37,
                         ),
                         child: Text(
                           viva.answer,
                           style:
-                          AppTextStyles.bodyMedium,
+                          AppTextStyles.bodyMedium
+                              .copyWith(
+                            height: 1.5,
+                          ),
                         ),
                       ),
                     ],
@@ -914,17 +856,90 @@ class _VivaQuestionsListState
   }
 }
 
+class _CompletionNotice extends StatelessWidget {
+  const _CompletionNotice({
+    required this.isCompleted,
+  });
+
+  final bool isCompleted;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: (isCompleted
+            ? AppColors.success
+            : AppColors.info)
+            .withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(
+          AppSpacing.radiusLarge,
+        ),
+        border: Border.all(
+          color: (isCompleted
+              ? AppColors.success
+              : AppColors.info)
+              .withValues(alpha: 0.24),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment:
+        CrossAxisAlignment.start,
+        children: [
+          Icon(
+            isCompleted
+                ? Icons.verified_rounded
+                : Icons.info_outline_rounded,
+            color: isCompleted
+                ? AppColors.success
+                : AppColors.info,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              isCompleted
+                  ? 'This practical has already been completed. You may reopen it for review.'
+                  : 'Completion is unlocked only after the VR experiment reports that every required step has been performed.',
+              style:
+              AppTextStyles.bodySmall.copyWith(
+                color: AppColors.textPrimary,
+                height: 1.45,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LoadingView extends StatelessWidget {
+  const _LoadingView();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(
+      child: CircularProgressIndicator(),
+    );
+  }
+}
+
 class _MissingContentView extends StatelessWidget {
   const _MissingContentView({
     required this.practical,
+    required this.subjectColor,
+    required this.subjectIcon,
   });
 
   final StudentPractical practical;
+  final Color subjectColor;
+  final IconData subjectIcon;
 
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(
           AppSpacing.screenPadding,
         ),
@@ -933,28 +948,31 @@ class _MissingContentView extends StatelessWidget {
           MainAxisAlignment.center,
           children: [
             Container(
-              width: 94,
-              height: 94,
+              width: 96,
+              height: 96,
               decoration: BoxDecoration(
-                color: AppColors.textSecondary
-                    .withValues(alpha: 0.10),
+                color: subjectColor.withValues(
+                  alpha: 0.10,
+                ),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(
-                Icons.description_outlined,
+              child: Icon(
+                subjectIcon,
                 size: 48,
-                color: AppColors.textSecondary,
+                color: subjectColor,
               ),
             ),
             const SizedBox(height: 20),
             const Text(
-              'Content not available',
+              'Practical guide unavailable',
+              textAlign: TextAlign.center,
               style: AppTextStyles.headingMedium,
             ),
             const SizedBox(height: 8),
             Text(
-              'No practical content was found for '
-                  '${practical.practicalTitle}.',
+              'The written content for '
+                  '${practical.practicalTitle} could not be matched. '
+                  'You can still open the assigned VR experiment.',
               textAlign: TextAlign.center,
               style: AppTextStyles.bodyMedium,
             ),
