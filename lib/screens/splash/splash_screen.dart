@@ -1,12 +1,16 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../services/session_service.dart';
 import '../auth/role_selection_screen.dart';
+import '../student/student_shell.dart';
+import '../teacher/teacher_shell.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -30,9 +34,18 @@ class _SplashScreenState extends State<SplashScreen>
   Timer? _navigationTimer;
   bool _isOpeningNextScreen = false;
 
+  /// Persistent login: finds out (while the splash animation plays) whether
+  /// a student / teacher is already signed in.
+  late final Future<SessionDestination> _sessionFuture;
+
+  /// Debug builds only: what the start-up login check decided.
+  String? _debugReport;
+
   @override
   void initState() {
     super.initState();
+
+    _sessionFuture = SessionService().restore();
 
     _enableFullScreen();
 
@@ -134,6 +147,27 @@ class _SplashScreenState extends State<SplashScreen>
 
     _isOpeningNextScreen = true;
 
+    // Where to go: straight into the portal of the signed-in user, or the
+    // role-selection screen when nobody is signed in.
+    final destination = await _sessionFuture
+        .timeout(
+      const Duration(seconds: 8),
+      onTimeout: () => SessionDestination.none,
+    )
+        .catchError((Object _) => SessionDestination.none);
+
+    // Debug builds: when the app is NOT opening a portal, show why, on the
+    // splash itself, for a few seconds.
+    if (kDebugMode && destination == SessionDestination.none && mounted) {
+      setState(() {
+        _debugReport = 'Start-up login check\n'
+            '${SessionService.history.map((l) => '• $l').join('\n')}\n'
+            '→ opening: role selection';
+      });
+
+      await Future<void>.delayed(const Duration(seconds: 6));
+    }
+
     await _restoreSystemUi();
 
     if (!mounted) {
@@ -148,7 +182,14 @@ class _SplashScreenState extends State<SplashScreen>
             animation,
             secondaryAnimation,
             ) {
-          return const RoleSelectionScreen();
+          switch (destination) {
+            case SessionDestination.student:
+              return const StudentShell();
+            case SessionDestination.teacher:
+              return const TeacherShell();
+            case SessionDestination.none:
+              return const RoleSelectionScreen();
+          }
         },
         transitionsBuilder: (
             context,
@@ -183,7 +224,7 @@ class _SplashScreenState extends State<SplashScreen>
     final screenSize = MediaQuery.sizeOf(context);
 
     final isSmallPhone = screenSize.height < 700;
-    final logoSize = isSmallPhone ? 180.0 : 215.0;
+    final logoSize = isSmallPhone ? 120.0 : 140.0;
     final titleSize = isSmallPhone ? 30.0 : 36.0;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -212,6 +253,28 @@ class _SplashScreenState extends State<SplashScreen>
               fit: StackFit.expand,
               children: [
                 const _SplashBackground(),
+
+                if (_debugReport != null)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 12,
+                    child: Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        _debugReport!,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ),
 
                 Padding(
                   padding: EdgeInsets.fromLTRB(

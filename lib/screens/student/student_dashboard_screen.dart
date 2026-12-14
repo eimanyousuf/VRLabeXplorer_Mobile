@@ -1,12 +1,58 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
+import '../../core/navigation/app_page_route.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/widgets/avatar_builder.dart';
+import '../../core/widgets/lucide_doodle_icons.dart';
+import '../../core/widgets/mini_charts.dart';
+import '../../core/widgets/website_floating_doodles.dart';
+import '../../models/dashboard_stats.dart';
 import '../../models/student_practical.dart';
 import '../../repositories/practical_repository.dart';
+import 'lab_details_screen.dart';
+import 'subject_lab_screen.dart';
 
+/// Same floating-icon system, density, sizing, and opacity as Sign-In
+/// / Role Selection — kept edge-biased (icons run down the left/right
+/// margins and the top/bottom gaps) so they stay clear of the opaque
+/// cards, but otherwise just as numerous, large, and visible as on
+/// those two screens rather than a faded-down version.
+const List<WebsiteDoodleSpec> _kDashboardDoodleLayout = [
+  WebsiteDoodleSpec(top: 0.02, left: 0.08, size: 26, rotationDeg: -12, delaySeconds: 0.0, speedSeconds: 7.0),
+  WebsiteDoodleSpec(top: 0.03, left: 0.84, size: 22, rotationDeg: 18, delaySeconds: 0.6, speedSeconds: 8.5),
+  WebsiteDoodleSpec(top: 0.14, left: 0.03, size: 20, rotationDeg: 8, delaySeconds: 1.1, speedSeconds: 6.2),
+  WebsiteDoodleSpec(top: 0.17, left: 0.92, size: 28, rotationDeg: -18, delaySeconds: 0.3, speedSeconds: 9.0),
+  WebsiteDoodleSpec(top: 0.28, left: 0.05, size: 18, rotationDeg: 10, delaySeconds: 1.6, speedSeconds: 7.4),
+  WebsiteDoodleSpec(top: 0.32, left: 0.90, size: 24, rotationDeg: -8, delaySeconds: 0.9, speedSeconds: 8.0),
+  WebsiteDoodleSpec(top: 0.44, left: 0.04, size: 22, rotationDeg: 14, delaySeconds: 0.2, speedSeconds: 6.8),
+  WebsiteDoodleSpec(top: 0.48, left: 0.93, size: 18, rotationDeg: -16, delaySeconds: 1.3, speedSeconds: 7.9),
+  WebsiteDoodleSpec(top: 0.58, left: 0.06, size: 24, rotationDeg: 12, delaySeconds: 0.7, speedSeconds: 8.7),
+  WebsiteDoodleSpec(top: 0.62, left: 0.88, size: 20, rotationDeg: -10, delaySeconds: 1.8, speedSeconds: 6.5),
+  WebsiteDoodleSpec(top: 0.74, left: 0.04, size: 20, rotationDeg: 16, delaySeconds: 1.0, speedSeconds: 7.6),
+  WebsiteDoodleSpec(top: 0.78, left: 0.90, size: 26, rotationDeg: -14, delaySeconds: 1.4, speedSeconds: 9.2),
+  WebsiteDoodleSpec(top: 0.90, left: 0.08, size: 22, rotationDeg: 8, delaySeconds: 0.5, speedSeconds: 7.1),
+  WebsiteDoodleSpec(top: 0.93, left: 0.86, size: 18, rotationDeg: -12, delaySeconds: 1.2, speedSeconds: 8.3),
+];
+
+/// Student dashboard — the website's `StudentDashboard` content,
+/// reorganized for mobile instead of shrunk onto one long page: a
+/// fixed identity/streak header stays visible, and the rest is split
+/// across three swipeable tabs (Overview, Charts, Practicals) so no
+/// single screen requires much scrolling. Navigation uses the app's
+/// existing bottom tab bar (see [StudentShell]) instead of the
+/// website's sidebar.
+///
+/// Every number here is derived from the same two real-time Firestore
+/// sources the rest of the app already uses: the `student_practicals`
+/// stream (via [PracticalRepository]) and the signed-in student's
+/// `users/{uid}` document. Nothing is hardcoded or mocked.
 class StudentDashboardScreen extends StatefulWidget {
   const StudentDashboardScreen({
     super.key,
@@ -25,191 +71,222 @@ class StudentDashboardScreen extends StatefulWidget {
   }
 }
 
-class _StudentDashboardScreenState
-    extends State<StudentDashboardScreen> {
-  final PracticalRepository _repository =
-  PracticalRepository();
+class _StudentDashboardScreenState extends State<StudentDashboardScreen>
+    with SingleTickerProviderStateMixin {
+  final PracticalRepository _repository = PracticalRepository();
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+
+  /// ONE live subscription for the whole life of the screen. (It used to be
+  /// created inside `build`, so every rebuild — e.g. whenever the student's
+  /// profile document changed — started a new subscription and the marks
+  /// flickered back to 0 until the data arrived again.)
+  late Stream<List<StudentPractical>> _practicalsStream =
+  _repository.watchAssignedPracticals();
+
+  late final TabController _tabController;
+
+  // Dedupe the "just completed" celebration banner per practical for
+  // as long as the app process stays alive — mirrors the website's
+  // once-per-browser-session behaviour (sessionStorage), just backed
+  // by an in-memory set instead.
+  static final Set<String> _celebratedIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 3, vsync: this);
+    _maybeAdoptGooglePhoto();
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  /// If the student has no `avatarUrl` saved yet but signed in with
+  /// Google (so a `photoURL` is available), adopt it once — same
+  /// behaviour as the website dashboard on first load.
+  Future<void> _maybeAdoptGooglePhoto() async {
+    final user = _auth.currentUser;
+    if (user == null || user.photoURL == null) {
+      return;
+    }
+
+    try {
+      final userDocRef = _firestore.collection('users').doc(user.uid);
+      final snapshot = await userDocRef.get();
+      final data = snapshot.data();
+
+      final hasAvatar = data != null &&
+          (data['avatarUrl']?.toString().trim().isNotEmpty ?? false);
+
+      if (!hasAvatar) {
+        await userDocRef.set(
+          {'avatarUrl': user.photoURL},
+          SetOptions(merge: true),
+        );
+      }
+    } catch (_) {
+      // Non-critical — the dashboard still works without a saved
+      // avatar, it'll just show initials until this succeeds later.
+    }
+  }
 
   Future<void> _refresh() async {
-    setState(() {});
-    await Future<void>.delayed(
-      const Duration(milliseconds: 450),
-    );
+    setState(() {
+      // Pull-to-refresh / "Try again": start a fresh subscription.
+      _practicalsStream = _repository.watchAssignedPracticals();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      bottom: false,
-      child: StreamBuilder<List<StudentPractical>>(
-        stream: _repository.watchAssignedPracticals(),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState ==
-              ConnectionState.waiting &&
-              !snapshot.hasData) {
-            return const _DashboardLoadingView();
-          }
+    final user = _auth.currentUser;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
 
-          if (snapshot.hasError) {
-            return _DashboardErrorView(
-              message: snapshot.error.toString(),
-              onRetry: _refresh,
-            );
-          }
+    if (user == null) {
+      return const _DashboardErrorView(
+        message: 'You must be signed in to view your dashboard.',
+      );
+    }
 
-          final practicals = snapshot.data ?? const [];
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: WebsiteFloatingDoodles(
+            layout: _kDashboardDoodleLayout,
+            isDark: isDark,
+            // Same "visible" opacity Sign-In / Role Selection use
+            // (their default — neither screen overrides it), instead
+            // of the much fainter value this screen had before.
+            baseOpacity: kDoodleBaseOpacityVisible,
+            showMascot: false,
+            // No override — falls back to the same default blue-50 /
+            // blue-100 / indigo-100 backdrop Sign-In uses, so the
+            // doodle colors read the same way here too.
+          ),
+        ),
+        SafeArea(
+          bottom: false,
+          child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            stream:
+            _firestore.collection('users').doc(user.uid).snapshots(),
+            builder: (context, userSnapshot) {
+              final userData = userSnapshot.data?.data() ?? const {};
 
-          final pendingCount = practicals.where((item) {
-            return item.isPending;
-          }).length;
+              final studentName = _resolveStudentName(userData, user);
+              final avatarUrl = _resolveAvatarUrl(userData, user);
 
-          final inProgressCount = practicals.where((item) {
-            return item.isInProgress;
-          }).length;
+              return StreamBuilder<List<StudentPractical>>(
+                stream: _practicalsStream,
+                builder: (context, practicalsSnapshot) {
+                  if (practicalsSnapshot.connectionState ==
+                      ConnectionState.waiting &&
+                      !practicalsSnapshot.hasData) {
+                    return const _DashboardLoadingView();
+                  }
 
-          final completedCount = practicals.where((item) {
-            return item.isCompleted;
-          }).length;
+                  if (practicalsSnapshot.hasError) {
+                    return _DashboardErrorView(
+                      message: practicalsSnapshot.error.toString(),
+                      onRetry: _refresh,
+                    );
+                  }
 
-          final completionRate = practicals.isEmpty
-              ? 0.0
-              : completedCount / practicals.length;
+                  final practicals =
+                      practicalsSnapshot.data ?? const [];
+                  final stats = DashboardStats.fromPracticals(practicals);
 
-          final continuePractical =
-          _findContinuePractical(practicals);
+                  final alreadyCelebrated =
+                      stats.recentAchievement != null &&
+                          _celebratedIds
+                              .contains(stats.recentAchievement!.id);
+                  if (stats.recentAchievement != null) {
+                    _celebratedIds.add(stats.recentAchievement!.id);
+                  }
 
-          return Stack(
-            children: [
-              const Positioned.fill(
-                child: _ScienceBackground(),
-              ),
-              RefreshIndicator(
-                onRefresh: _refresh,
-                child: CustomScrollView(
-                  physics:
-                  const AlwaysScrollableScrollPhysics(),
-                  slivers: [
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(
-                        AppSpacing.screenPadding,
-                        18,
-                        AppSpacing.screenPadding,
-                        120,
+                  return Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          AppSpacing.screenPadding,
+                          14,
+                          AppSpacing.screenPadding,
+                          0,
+                        ),
+                        child: Column(
+                          children: [
+                            _WelcomeHero(
+                              studentName: studentName,
+                              avatarUrl: avatarUrl,
+                              onTapAvatar: widget.onOpenProfile,
+                            ),
+                            if (stats.recentAchievement != null &&
+                                !alreadyCelebrated) ...[
+                              const SizedBox(height: 12),
+                              _RecentAchievementBanner(
+                                practical: stats.recentAchievement!,
+                              ),
+                            ],
+                            const SizedBox(height: 14),
+                            _SegmentedTabBar(
+                              controller: _tabController,
+                              labels: const [
+                                'Overview',
+                                'Charts',
+                                'Practicals',
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                      sliver: SliverList.list(
-                        children: [
-                          _TopBar(
-                            studentName:
-                            _currentStudentName,
-                            onProfileTap:
-                            widget.onOpenProfile,
-                          ),
-
-                          const SizedBox(height: 22),
-
-                          _HeroCard(
-                            studentName:
-                            _currentStudentName,
-                            completionRate:
-                            completionRate,
-                            completedCount:
-                            completedCount,
-                            totalCount:
-                            practicals.length,
-                            onOpenLabs:
-                            widget.onOpenLabs,
-                          ),
-
-                          const SizedBox(height: 26),
-
-                          const _SectionTitle(
-                            title: 'Your progress',
-                            subtitle:
-                            'A quick look at your laboratory activity',
-                          ),
-
-                          const SizedBox(height: 14),
-
-                          _ProgressGrid(
-                            assigned:
-                            practicals.length,
-                            pending: pendingCount,
-                            inProgress:
-                            inProgressCount,
-                            completed:
-                            completedCount,
-                          ),
-
-                          const SizedBox(height: 26),
-
-                          const _SectionTitle(
-                            title: 'Continue learning',
-                            subtitle:
-                            'Pick up where you left off',
-                          ),
-
-                          const SizedBox(height: 14),
-
-                          _ContinueLabCard(
-                            practical:
-                            continuePractical,
-                            onTap:
-                            widget.onOpenLabs,
-                          ),
-
-                          const SizedBox(height: 26),
-
-                          const _SectionTitle(
-                            title: 'Quick access',
-                            subtitle:
-                            'Everything you need in one place',
-                          ),
-
-                          const SizedBox(height: 14),
-
-                          _QuickActionsGrid(
-                            onOpenLabs:
-                            widget.onOpenLabs,
-                            onOpenChatbot:
-                            widget.onOpenChatbot,
-                            onOpenProfile:
-                            widget.onOpenProfile,
-                          ),
-
-                          const SizedBox(height: 26),
-
-                          _AiAssistantBanner(
-                            onTap:
-                            widget.onOpenChatbot,
-                          ),
-                        ],
+                      const SizedBox(height: 6),
+                      Expanded(
+                        child: TabBarView(
+                          controller: _tabController,
+                          children: [
+                            _OverviewTab(stats: stats, onRefresh: _refresh),
+                            _ChartsTab(stats: stats, onRefresh: _refresh),
+                            _PracticalsTab(
+                              stats: stats,
+                              onRefresh: _refresh,
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-        },
-      ),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
-  String get _currentStudentName {
-    final user = FirebaseAuth.instance.currentUser;
+  String _resolveStudentName(
+      Map<String, dynamic> userData,
+      User user,
+      ) {
+    for (final key in const ['name', 'fullName', 'displayName']) {
+      final value = userData[key]?.toString().trim() ?? '';
+      if (value.isNotEmpty) {
+        return value;
+      }
+    }
 
-    final displayName =
-        user?.displayName?.trim() ?? '';
-
+    final displayName = user.displayName?.trim() ?? '';
     if (displayName.isNotEmpty) {
       return displayName;
     }
 
-    final email = user?.email?.trim() ?? '';
-
+    final email = user.email?.trim() ?? '';
     if (email.isNotEmpty) {
       final rawName = email.split('@').first;
-
       return rawName
           .split(RegExp(r'[._-]'))
           .where((part) => part.isNotEmpty)
@@ -220,748 +297,207 @@ class _StudentDashboardScreenState
           .join(' ');
     }
 
-    return 'Student';
+    return 'Explorer';
   }
 
-  StudentPractical? _findContinuePractical(
-      List<StudentPractical> practicals,
+  /// Same priority order as the rest of the app: a saved avatar wins
+  /// (`builder:` config, `preset:`, a real `http`/`data:` image, or the
+  /// literal `none` meaning "explicitly removed") over the Google
+  /// sign-in photo, which is only a fallback.
+  _ResolvedAvatar _resolveAvatarUrl(
+      Map<String, dynamic> userData,
+      User user,
       ) {
-    for (final practical in practicals) {
-      if (practical.isInProgress) {
-        return practical;
-      }
+    final raw = userData['avatarUrl']?.toString();
+
+    if (raw == null || raw.isEmpty || raw == 'none') {
+      return _ResolvedAvatar(imageUrl: user.photoURL);
     }
 
-    for (final practical in practicals) {
-      if (practical.isPending) {
-        return practical;
-      }
+    final builderConfig = AvatarConfig.parse(raw);
+    if (builderConfig != null) {
+      return _ResolvedAvatar(builderConfig: builderConfig);
     }
 
-    return null;
+    if (raw.startsWith('http') || raw.startsWith('data:')) {
+      return _ResolvedAvatar(imageUrl: raw);
+    }
+
+    return _ResolvedAvatar(imageUrl: user.photoURL);
   }
 }
 
-class _ScienceBackground extends StatelessWidget {
-  const _ScienceBackground();
+class _ResolvedAvatar {
+  const _ResolvedAvatar({this.imageUrl, this.builderConfig});
 
-  @override
-  Widget build(BuildContext context) {
-    final isDark =
-        Theme.of(context).brightness == Brightness.dark;
-
-    return ColoredBox(
-      color: isDark
-          ? AppColors.darkBackground
-          : AppColors.background,
-      child: Stack(
-        children: [
-          Positioned(
-            top: -90,
-            right: -65,
-            child: _GlowCircle(
-              size: 210,
-              color: AppColors.sciencePurple,
-              opacity: isDark ? 0.15 : 0.10,
-            ),
-          ),
-          Positioned(
-            top: 260,
-            left: -90,
-            child: _GlowCircle(
-              size: 190,
-              color: AppColors.scienceCyan,
-              opacity: isDark ? 0.12 : 0.08,
-            ),
-          ),
-          Positioned(
-            bottom: 100,
-            right: -70,
-            child: _GlowCircle(
-              size: 180,
-              color: AppColors.scienceBlue,
-              opacity: isDark ? 0.10 : 0.07,
-            ),
-          ),
-          Positioned(
-            top: 150,
-            right: 24,
-            child: Icon(
-              Icons.science_outlined,
-              size: 74,
-              color: AppColors.sciencePurple
-                  .withValues(alpha: 0.055),
-            ),
-          ),
-          Positioned(
-            top: 460,
-            left: 20,
-            child: Icon(
-              Icons.biotech_outlined,
-              size: 62,
-              color: AppColors.scienceCyan
-                  .withValues(alpha: 0.05),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  final String? imageUrl;
+  final AvatarConfig? builderConfig;
 }
 
-class _GlowCircle extends StatelessWidget {
-  const _GlowCircle({
-    required this.size,
-    required this.color,
-    required this.opacity,
+/// Compact pill-style segmented control (matching the app's rounded,
+/// soft-shadow card language) that drives the same [TabController] a
+/// [TabBarView] listens to — tapping a pill or swiping the page below
+/// both keep this in sync.
+class _SegmentedTabBar extends StatelessWidget {
+  const _SegmentedTabBar({
+    required this.controller,
+    required this.labels,
   });
 
-  final double size;
-  final Color color;
-  final double opacity;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: color.withValues(
-          alpha: opacity,
-        ),
-      ),
-    );
-  }
-}
-
-class _TopBar extends StatelessWidget {
-  const _TopBar({
-    required this.studentName,
-    required this.onProfileTap,
-  });
-
-  final String studentName;
-  final VoidCallback onProfileTap;
+  final TabController controller;
+  final List<String> labels;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment:
-            CrossAxisAlignment.start,
+    return AnimatedBuilder(
+      animation: controller.animation ?? controller,
+      builder: (context, _) {
+        final rawIndex =
+            controller.animation?.value ?? controller.index.toDouble();
+
+        return Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: theme.brightness == Brightness.dark
+                ? AppColors.darkSurfaceMuted
+                : AppColors.surfaceMuted,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
             children: [
-              Text(
-                _greeting,
-                style: AppTextStyles.bodySmall.copyWith(
-                  color:
-                  theme.colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                studentName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTextStyles.headingMedium
-                    .copyWith(
-                  color: theme.colorScheme.onSurface,
-                ),
-              ),
-            ],
-          ),
-        ),
-        Material(
-          color: theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(18),
-          child: InkWell(
-            onTap: onProfileTap,
-            borderRadius: BorderRadius.circular(18),
-            child: Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                borderRadius:
-                BorderRadius.circular(18),
-                border: Border.all(
-                  color: theme.dividerColor,
-                ),
-              ),
-              child: const Icon(
-                Icons.person_rounded,
-                color: AppColors.primary,
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  String get _greeting {
-    final hour = DateTime.now().hour;
-
-    if (hour < 12) {
-      return 'GOOD MORNING';
-    }
-
-    if (hour < 17) {
-      return 'GOOD AFTERNOON';
-    }
-
-    return 'GOOD EVENING';
-  }
-}
-
-class _HeroCard extends StatelessWidget {
-  const _HeroCard({
-    required this.studentName,
-    required this.completionRate,
-    required this.completedCount,
-    required this.totalCount,
-    required this.onOpenLabs,
-  });
-
-  final String studentName;
-  final double completionRate;
-  final int completedCount;
-  final int totalCount;
-  final VoidCallback onOpenLabs;
-
-  @override
-  Widget build(BuildContext context) {
-    final percentage =
-    (completionRate * 100).round();
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: AppColors.studentGradient,
-        ),
-        borderRadius: BorderRadius.circular(30),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primary.withValues(
-              alpha: 0.24,
-            ),
-            blurRadius: 28,
-            offset: const Offset(0, 14),
-          ),
-        ],
-      ),
-      child: Stack(
-        children: [
-          Positioned(
-            right: -18,
-            top: -24,
-            child: Icon(
-              Icons.science_rounded,
-              size: 150,
-              color: Colors.white.withValues(
-                alpha: 0.08,
-              ),
-            ),
-          ),
-          Positioned(
-            right: 48,
-            bottom: -34,
-            child: Icon(
-              Icons.bubble_chart_rounded,
-              size: 88,
-              color: Colors.white.withValues(
-                alpha: 0.07,
-              ),
-            ),
-          ),
-          Column(
-            crossAxisAlignment:
-            CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 11,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(
-                    alpha: 0.14,
-                  ),
-                  borderRadius:
-                  BorderRadius.circular(20),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.auto_awesome_rounded,
-                      color: Colors.white,
-                      size: 16,
-                    ),
-                    SizedBox(width: 6),
-                    Text(
-                      'LABEXPLORER STUDENT',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.6,
+              for (var i = 0; i < labels.length; i++)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => controller.animateTo(i),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOut,
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                      decoration: BoxDecoration(
+                        color: (rawIndex - i).abs() < 0.5
+                            ? AppColors.primary
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(12),
+                        boxShadow: (rawIndex - i).abs() < 0.5
+                            ? [
+                          BoxShadow(
+                            color: AppColors.primary
+                                .withValues(alpha: 0.28),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ]
+                            : null,
                       ),
-                    ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 22),
-
-              Text(
-                'Ready to explore,\n$studentName?',
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: AppTextStyles.displayMedium
-                    .copyWith(
-                  color: Colors.white,
-                  height: 1.15,
-                ),
-              ),
-
-              const SizedBox(height: 10),
-
-              Text(
-                'Continue your experiments and build your practical skills.',
-                style:
-                AppTextStyles.bodyMedium.copyWith(
-                  color: Colors.white.withValues(
-                    alpha: 0.86,
-                  ),
-                  height: 1.45,
-                ),
-              ),
-
-              const SizedBox(height: 22),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: ClipRRect(
-                      borderRadius:
-                      BorderRadius.circular(20),
-                      child: LinearProgressIndicator(
-                        value: completionRate,
-                        minHeight: 8,
-                        backgroundColor:
-                        Colors.white.withValues(
-                          alpha: 0.18,
-                        ),
-                        valueColor:
-                        const AlwaysStoppedAnimation(
-                          Colors.white,
+                      alignment: Alignment.center,
+                      child: Text(
+                        labels[i],
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: (rawIndex - i).abs() < 0.5
+                              ? Colors.white
+                              : theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Text(
-                    '$percentage%',
-                    style:
-                    AppTextStyles.labelLarge.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ],
-              ),
-
-              const SizedBox(height: 8),
-
-              Text(
-                '$completedCount of $totalCount practicals completed',
-                style:
-                AppTextStyles.bodySmall.copyWith(
-                  color: Colors.white.withValues(
-                    alpha: 0.76,
-                  ),
                 ),
-              ),
-
-              const SizedBox(height: 22),
-
-              FilledButton.icon(
-                onPressed: onOpenLabs,
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor:
-                  AppColors.primaryDark,
-                  minimumSize:
-                  const Size(double.infinity, 50),
-                ),
-                icon: const Icon(
-                  Icons.science_rounded,
-                ),
-                label: const Text(
-                  'Explore Virtual Labs',
-                ),
-              ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle({
-    required this.title,
-    required this.subtitle,
-  });
-
-  final String title;
-  final String subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Column(
-      crossAxisAlignment:
-      CrossAxisAlignment.start,
-      children: [
-        Text(
-          title,
-          style: AppTextStyles.headingSmall.copyWith(
-            color: theme.colorScheme.onSurface,
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          subtitle,
-          style: AppTextStyles.bodySmall.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _ProgressGrid extends StatelessWidget {
-  const _ProgressGrid({
-    required this.assigned,
-    required this.pending,
-    required this.inProgress,
-    required this.completed,
-  });
-
-  final int assigned;
-  final int pending;
-  final int inProgress;
-  final int completed;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width =
-            (constraints.maxWidth - 12) / 2;
-
-        return Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            SizedBox(
-              width: width,
-              child: _ProgressCard(
-                title: 'Assigned',
-                value: assigned,
-                icon:
-                Icons.assignment_outlined,
-                color: AppColors.primary,
-                softColor:
-                AppColors.primaryLight,
-              ),
-            ),
-            SizedBox(
-              width: width,
-              child: _ProgressCard(
-                title: 'In progress',
-                value: inProgress,
-                icon: Icons
-                    .play_circle_outline_rounded,
-                color: AppColors.warning,
-                softColor:
-                AppColors.warningSoft,
-              ),
-            ),
-            SizedBox(
-              width: width,
-              child: _ProgressCard(
-                title: 'Pending',
-                value: pending,
-                icon: Icons.schedule_rounded,
-                color: AppColors.info,
-                softColor: AppColors.infoSoft,
-              ),
-            ),
-            SizedBox(
-              width: width,
-              child: _ProgressCard(
-                title: 'Completed',
-                value: completed,
-                icon:
-                Icons.verified_outlined,
-                color: AppColors.success,
-                softColor:
-                AppColors.successSoft,
-              ),
-            ),
-          ],
         );
       },
     );
   }
 }
 
-class _ProgressCard extends StatelessWidget {
-  const _ProgressCard({
-    required this.title,
-    required this.value,
-    required this.icon,
-    required this.color,
-    required this.softColor,
+/// "Welcome Back" hero — avatar, greeting, the "Ready for today's VR
+/// adventure?" subtitle, quote of the day, and the streak / XP stats,
+/// matching the website's hero panel content in full. Sized to fit
+/// its content rather than squeezed into a fixed height — nothing
+/// here is clipped or hidden; the screen simply scrolls if a long
+/// name or quote needs the extra room.
+class _WelcomeHero extends StatelessWidget {
+  const _WelcomeHero({
+    required this.studentName,
+    required this.avatarUrl,
+    required this.onTapAvatar,
   });
 
-  final String title;
-  final int value;
-  final IconData icon;
-  final Color color;
-  final Color softColor;
+  final String studentName;
+  final _ResolvedAvatar avatarUrl;
+  final VoidCallback onTapAvatar;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark =
-        theme.brightness == Brightness.dark;
-
     return Container(
-      padding: const EdgeInsets.all(17),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: theme.dividerColor,
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: AppColors.studentGradient,
         ),
+        borderRadius: BorderRadius.circular(26),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(
-              alpha: isDark ? 0.16 : 0.035,
-            ),
-            blurRadius: 16,
-            offset: const Offset(0, 8),
+            color: AppColors.primary.withValues(alpha: 0.24),
+            blurRadius: 24,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
-      child: Row(
+      child: Stack(
         children: [
-          Container(
-            width: 43,
-            height: 43,
-            decoration: BoxDecoration(
-              color: isDark
-                  ? color.withValues(alpha: 0.18)
-                  : softColor,
-              borderRadius:
-              BorderRadius.circular(14),
-            ),
+          Positioned(
+            right: -16,
+            top: -20,
             child: Icon(
-              icon,
-              color: color,
-              size: 23,
+              Icons.science_rounded,
+              size: 120,
+              color: Colors.white.withValues(alpha: 0.08),
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment:
-              CrossAxisAlignment.start,
-              children: [
-                Text(
-                  value.toString(),
-                  style:
-                  AppTextStyles.statMedium.copyWith(
-                    color:
-                    theme.colorScheme.onSurface,
-                  ),
-                ),
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style:
-                  AppTextStyles.bodySmall.copyWith(
-                    color: theme.colorScheme
-                        .onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ContinueLabCard extends StatelessWidget {
-  const _ContinueLabCard({
-    required this.practical,
-    required this.onTap,
-  });
-
-  final StudentPractical? practical;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    if (practical == null) {
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-            color: theme.dividerColor,
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                color: AppColors.successSoft,
-                borderRadius:
-                BorderRadius.circular(18),
-              ),
-              child: const Icon(
-                Icons.celebration_rounded,
-                color: AppColors.success,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment:
-                CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'You are all caught up',
-                    style:
-                    AppTextStyles.headingSmall
-                        .copyWith(
-                      color:
-                      theme.colorScheme.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'New assigned labs will appear here.',
-                    style:
-                    AppTextStyles.bodySmall.copyWith(
-                      color: theme.colorScheme
-                          .onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final subjectColor =
-    _subjectColor(practical!.subject);
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(26),
-        child: Ink(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surface,
-            borderRadius: BorderRadius.circular(26),
-            border: Border.all(
-              color: subjectColor.withValues(
-                alpha: 0.22,
-              ),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment:
-            CrossAxisAlignment.start,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Container(
-                    width: 54,
-                    height: 54,
-                    decoration: BoxDecoration(
-                      color: subjectColor.withValues(
-                        alpha: 0.12,
-                      ),
-                      borderRadius:
-                      BorderRadius.circular(18),
-                    ),
-                    child: Icon(
-                      _subjectIcon(
-                        practical!.subject,
-                      ),
-                      color: subjectColor,
-                      size: 28,
-                    ),
+                  _HeroAvatar(
+                    resolved: avatarUrl,
+                    initials: _initialsOf(studentName),
+                    onTap: onTapAvatar,
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
-                      crossAxisAlignment:
-                      CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          practical!.subject.isEmpty
-                              ? 'Virtual laboratory'
-                              : practical!.subject,
-                          style:
-                          AppTextStyles.labelMedium
-                              .copyWith(
-                            color: subjectColor,
+                          'Welcome back, $studentName',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTextStyles.bodyLarge.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 17,
+                            height: 1.2,
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 3),
                         Text(
-                          practical!
-                              .practicalTitle,
+                          "Ready for today's VR adventure?",
                           maxLines: 2,
-                          overflow:
-                          TextOverflow.ellipsis,
-                          style:
-                          AppTextStyles.headingSmall
-                              .copyWith(
-                            color: theme
-                                .colorScheme.onSurface,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTextStyles.bodySmall.copyWith(
+                            color: Colors.white.withValues(alpha: 0.85),
                           ),
                         ),
                       ],
@@ -969,241 +505,991 @@ class _ContinueLabCard extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  _StatusPill(
-                    label: practical!.status,
-                    color: practical!.isInProgress
-                        ? AppColors.warning
-                        : AppColors.info,
-                  ),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: onTap,
-                    icon: const Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 18,
-                    ),
-                    label: Text(
-                      practical!.isInProgress
-                          ? 'Continue'
-                          : 'Open',
-                    ),
-                  ),
-                ],
+              const SizedBox(height: 12),
+              Text(
+                '"${quoteOfTheDay()}"',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                softWrap: true,
+                style: AppTextStyles.caption.copyWith(
+                  color: Colors.white.withValues(alpha: 0.75),
+                  fontStyle: FontStyle.italic,
+                  height: 1.3,
+                ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _initialsOf(String name) {
+    final parts = name
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return 'S';
+    if (parts.length == 1) return parts.first[0].toUpperCase();
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+}
+
+class _HeroAvatar extends StatelessWidget {
+  const _HeroAvatar({
+    required this.resolved,
+    required this.initials,
+    required this.onTap,
+  });
+
+  final _ResolvedAvatar resolved;
+  final String initials;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: Container(
+          width: 62,
+          height: 62,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.5),
+              width: 2,
+            ),
+          ),
+          child: ClipOval(
+            child: Container(
+              color: Colors.white.withValues(alpha: 0.18),
+              alignment: Alignment.center,
+              child: resolved.builderConfig != null
+                  ? CharacterAvatarWidget(
+                config: resolved.builderConfig!,
+                size: 56,
+              )
+                  : resolved.imageUrl == null
+                  ? Text(
+                initials,
+                style: AppTextStyles.headingSmall.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                ),
+              )
+                  : _AvatarImage(
+                url: resolved.imageUrl!,
+                initials: initials,
+              ),
+            ),
           ),
         ),
       ),
     );
   }
-
-  Color _subjectColor(String subject) {
-    switch (subject.trim().toLowerCase()) {
-      case 'physics':
-        return AppColors.physics;
-      case 'chemistry':
-        return AppColors.chemistry;
-      case 'biology':
-        return AppColors.biology;
-      default:
-        return AppColors.primary;
-    }
-  }
-
-  IconData _subjectIcon(String subject) {
-    switch (subject.trim().toLowerCase()) {
-      case 'physics':
-        return Icons.bolt_rounded;
-      case 'chemistry':
-        return Icons.science_rounded;
-      case 'biology':
-        return Icons.biotech_rounded;
-      default:
-        return Icons.view_in_ar_rounded;
-    }
-  }
 }
 
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({
-    required this.label,
-    required this.color,
-  });
+class _AvatarImage extends StatelessWidget {
+  const _AvatarImage({required this.url, required this.initials});
 
-  final String label;
-  final Color color;
+  final String url;
+  final String initials;
+
+  Widget _fallback() {
+    return Text(
+      initials,
+      style: AppTextStyles.bodyLarge.copyWith(
+        color: Colors.white,
+        fontWeight: FontWeight.w800,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 11,
-        vertical: 7,
-      ),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.11),
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Text(
-        label,
-        style: AppTextStyles.labelSmall.copyWith(
-          color: color,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
+    // Uploaded photos are stored as `data:` URIs (base64), which
+    // Image.network can't fetch — decode and render those with
+    // Image.memory instead, same as the profile screen. Real http(s)
+    // URLs (Google photos) still go through Image.network.
+    if (url.startsWith('data:')) {
+      final commaIndex = url.indexOf(',');
+      final bytes = commaIndex == -1
+          ? null
+          : _tryDecodeBase64(url.substring(commaIndex + 1));
+
+      if (bytes == null) {
+        return _fallback();
+      }
+
+      return Image.memory(
+        bytes,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        errorBuilder: (context, error, stackTrace) => _fallback(),
+      );
+    }
+
+    return Image.network(
+      url,
+      fit: BoxFit.cover,
+      width: double.infinity,
+      height: double.infinity,
+      errorBuilder: (context, error, stackTrace) => _fallback(),
     );
   }
 }
 
-class _QuickActionsGrid extends StatelessWidget {
-  const _QuickActionsGrid({
-    required this.onOpenLabs,
-    required this.onOpenChatbot,
-    required this.onOpenProfile,
-  });
-
-  final VoidCallback onOpenLabs;
-  final VoidCallback onOpenChatbot;
-  final VoidCallback onOpenProfile;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width =
-            (constraints.maxWidth - 12) / 2;
-
-        return Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            SizedBox(
-              width: width,
-              child: _QuickActionCard(
-                title: 'Virtual Labs',
-                subtitle: 'Explore experiments',
-                icon: Icons.science_rounded,
-                color: AppColors.primary,
-                onTap: onOpenLabs,
-              ),
-            ),
-            SizedBox(
-              width: width,
-              child: _QuickActionCard(
-                title: 'Ask AI',
-                subtitle: 'Science assistance',
-                icon:
-                Icons.auto_awesome_rounded,
-                color: AppColors.secondary,
-                onTap: onOpenChatbot,
-              ),
-            ),
-            SizedBox(
-              width: width,
-              child: _QuickActionCard(
-                title: 'Lab Activity',
-                subtitle: 'Track your progress',
-                icon: Icons.insights_rounded,
-                color: AppColors.info,
-                onTap: onOpenLabs,
-              ),
-            ),
-            SizedBox(
-              width: width,
-              child: _QuickActionCard(
-                title: 'Profile',
-                subtitle: 'Account settings',
-                icon:
-                Icons.person_rounded,
-                color: AppColors.teacher,
-                onTap: onOpenProfile,
-              ),
-            ),
-          ],
-        );
-      },
-    );
+/// Decodes the base64 portion of a `data:` URI, returning null instead
+/// of throwing if the string is malformed.
+Uint8List? _tryDecodeBase64(String base64Data) {
+  try {
+    return base64Decode(base64Data);
+  } catch (_) {
+    return null;
   }
 }
 
-class _QuickActionCard extends StatelessWidget {
-  const _QuickActionCard({
-    required this.title,
-    required this.subtitle,
-    required this.icon,
-    required this.color,
-    required this.onTap,
-  });
+class _RecentAchievementBanner extends StatelessWidget {
+  const _RecentAchievementBanner({required this.practical});
 
-  final String title;
-  final String subtitle;
-  final IconData icon;
-  final Color color;
-  final VoidCallback onTap;
+  final StudentPractical practical;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(22),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
-        child: Container(
-          padding: const EdgeInsets.all(17),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(
-              color: theme.dividerColor,
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) {
+        return Opacity(
+          opacity: value,
+          child: Transform.translate(
+            offset: Offset(0, (1 - value) * -8),
+            child: child,
+          ),
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border(
+            left: BorderSide(color: AppColors.warning, width: 4),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 12,
+              offset: const Offset(0, 5),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: AppColors.warningSoft,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                Icons.celebration_rounded,
+                color: AppColors.warning,
+                size: 19,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Completed "${practical.practicalTitle}"',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.bodySmall.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: theme.colorScheme.onSurface,
+                    ),
+                  ),
+                  Text(
+                    '+${practical.marksObtained ?? 0} XP earned',
+                    style: AppTextStyles.caption.copyWith(
+                      color: AppColors.warning,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================
+// Overview tab — Level & Daily Challenge, gamified stat cards,
+// Badges & Rewards. Everything fits without much scrolling; on
+// short phones it scrolls a little rather than clipping.
+// ============================================================
+
+class _OverviewTab extends StatelessWidget {
+  const _OverviewTab({required this.stats, required this.onRefresh});
+
+  final DashboardStats stats;
+  final Future<void> Function() onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.screenPadding,
+          10,
+          AppSpacing.screenPadding,
+          120,
+        ),
+        children: [
+          const _SectionLabel(
+            icon: Icon(
+              Icons.dashboard_rounded,
+              size: 17,
+              color: AppColors.primary,
+            ),
+            title: 'Your Stats',
+          ),
+          const SizedBox(height: 10),
+          _CompactStatRow(stats: stats),
+          const SizedBox(height: 20),
+          // The website's exact Trophy icon in its amber-500 accent —
+          // Badges & Rewards is the one section that doesn't use the
+          // shared indigo section color, so the icon is supplied as a
+          // pre-colored widget rather than going through the generic
+          // IconData + AppColors.primary styling every other section uses.
+          const _SectionLabel(
+            icon: LucideDoodleIcon(
+              svg: LucideDoodleSvg.trophy,
+              size: 17,
+              color: AppColors.warning,
+            ),
+            title: 'Badges & Rewards',
+          ),
+          const SizedBox(height: 10),
+          _BadgesRow(badges: stats.badges),
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel({required this.icon, required this.title});
+
+  final Widget icon;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Row(
+      children: [
+        icon,
+        const SizedBox(width: 7),
+        Text(
+          title,
+          style: AppTextStyles.headingSmall.copyWith(
+            fontSize: 14.5,
+            color: theme.colorScheme.onSurface,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CardShell extends StatelessWidget {
+  const _CardShell({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: theme.dividerColor),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.18 : 0.035),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+}
+
+/// The three gamified stat cards, stacked one below another as long
+/// full-width rectangular cards (1 → 2 → 3) rather than squeezed into
+/// a single row of small squares.
+class _CompactStatRow extends StatelessWidget {
+  const _CompactStatRow({required this.stats});
+
+  final DashboardStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        _CompactStatCard(
+          title: 'Experiments Done',
+          icon: Icons.science_rounded,
+          gradient: const [Color(0xFF3B82F6), Color(0xFF6366F1)],
+          value: '${stats.completedCount}/${stats.totalAssigned}',
+          caption: '${stats.completionRate}% complete',
+          progressValue: stats.completionRate / 100,
+        ),
+        const SizedBox(height: 12),
+        _CompactStatCard(
+          title: 'Practicals Pending',
+          icon: Icons.schedule_rounded,
+          gradient: const [Color(0xFFF59E0B), Color(0xFFF97316)],
+          value: '${stats.pendingCount + stats.inProgressCount}',
+          caption: 'Still to complete',
+        ),
+        const SizedBox(height: 12),
+        _CompactStatCard(
+          title: 'Avg Marks',
+          icon: Icons.workspace_premium_rounded,
+          gradient: const [Color(0xFF10B981), Color(0xFF14B8A6)],
+          value: '${stats.avgMarks}',
+          caption: 'Out of 100',
+        ),
+      ],
+    );
+  }
+}
+
+/// One long, full-width stat card: icon tile on the left, the number
+/// and its labels on the right — with an optional progress bar
+/// (used for "Experiments Done", matching the website's completion
+/// bar under that stat).
+class _CompactStatCard extends StatelessWidget {
+  const _CompactStatCard({
+    required this.title,
+    required this.icon,
+    required this.gradient,
+    required this.value,
+    required this.caption,
+    this.progressValue,
+  });
+
+  final String title;
+  final IconData icon;
+  final List<Color> gradient;
+  final String value;
+  final String caption;
+  final double? progressValue;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: gradient,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: gradient.first.withValues(alpha: 0.26),
+            blurRadius: 14,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 46,
+            height: 46,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(
+              icon,
+              color: Colors.white.withValues(alpha: 0.95),
+              size: 22,
             ),
           ),
-          child: Column(
-            crossAxisAlignment:
-            CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 45,
-                height: 45,
-                decoration: BoxDecoration(
-                  color: color.withValues(
-                    alpha: 0.11,
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.92),
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12.5,
                   ),
-                  borderRadius:
-                  BorderRadius.circular(15),
                 ),
-                child: Icon(
-                  icon,
-                  color: color,
-                  size: 24,
+                const SizedBox(height: 4),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 21,
+                    height: 1.1,
+                  ),
                 ),
+                const SizedBox(height: 3),
+                Text(
+                  caption,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.78),
+                    fontSize: 10.5,
+                  ),
+                ),
+                // Always reserves the same 14px of space here
+                // (gap + bar height) whether or not this particular
+                // card has a progress value, so all three stat cards
+                // come out exactly the same height instead of the
+                // "Experiments Done" card being taller than the
+                // other two.
+                const SizedBox(height: 8),
+                progressValue != null
+                    ? ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: LinearProgressIndicator(
+                    value: progressValue!.clamp(0.0, 1.0).toDouble(),
+                    minHeight: 6,
+                    backgroundColor: Colors.white.withValues(alpha: 0.25),
+                    valueColor: const AlwaysStoppedAnimation(Colors.white),
+                  ),
+                )
+                    : const SizedBox(height: 6),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Badge chips in a horizontally scrollable row instead of a wrapped
+/// grid — keeps the Overview tab short regardless of how many badges
+/// exist, and reads as a natural "collectibles shelf".
+class _BadgesRow extends StatelessWidget {
+  const _BadgesRow({required this.badges});
+
+  final List<BadgeInfo> badges;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 92,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: badges.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 10),
+        itemBuilder: (context, index) {
+          final badge = badges[index];
+          return Container(
+            width: 84,
+            decoration: BoxDecoration(
+              gradient: badge.earned
+                  ? const LinearGradient(
+                colors: [Color(0xFFFEF3C7), Color(0xFFFFFBEB)],
+              )
+                  : null,
+              color: badge.earned ? null : AppColors.surfaceMuted,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: badge.earned
+                    ? const Color(0xFFFCD34D)
+                    : AppColors.border,
+                width: 1.5,
               ),
-              const SizedBox(height: 16),
+              boxShadow: badge.earned
+                  ? [
+                BoxShadow(
+                  color: AppColors.warning.withValues(alpha: 0.18),
+                  blurRadius: 10,
+                  offset: const Offset(0, 4),
+                ),
+              ]
+                  : null,
+            ),
+            child: Opacity(
+              opacity: badge.earned ? 1 : 0.45,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  LucideDoodleIcon(
+                    svg: badge.icon,
+                    size: 24,
+                    color: badge.earned
+                        ? const Color(0xFFB45309)
+                        : AppColors.textLight,
+                  ),
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    child: Text(
+                      badge.label,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w600,
+                        color: badge.earned
+                            ? AppColors.textPrimary
+                            : AppColors.textLight,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ============================================================
+// Charts tab — Weekly Progress Trend, Subject-wise Progress, and
+// Completion Overview, stacked one below another so the user just
+// scrolls down to see all three (no swiping required).
+// ============================================================
+
+class _ChartsTab extends StatelessWidget {
+  const _ChartsTab({required this.stats, required this.onRefresh});
+
+  final DashboardStats stats;
+  final Future<void> Function() onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final sections = <_ChartPageSpec>[
+      _ChartPageSpec(
+        title: 'Weekly Progress Trend',
+        // Material's trending_up glyph already matches the website's
+        // Lucide TrendingUp icon closely (both a simple zigzag-up
+        // line with an arrowhead), so no SVG swap needed here.
+        icon: const Icon(
+          Icons.trending_up_rounded,
+          size: 18,
+          color: AppColors.primary,
+        ),
+        child: stats.weeklyTrendHasData
+            ? WeeklyTrendChart(points: stats.weeklyTrend)
+            : const ChartEmptyState(
+          icon: Icons.trending_up_rounded,
+          message: 'Complete practicals to see your weekly trend',
+        ),
+      ),
+      _ChartPageSpec(
+        title: 'Subject-wise Progress',
+        // The website's exact Atom icon (Flutter's Material set has
+        // no literal atom glyph to approximate it with), rendered
+        // from the same SVG source lucide-react uses — pixel-accurate
+        // rather than a stand-in.
+        icon: const LucideDoodleIcon(
+          svg: LucideDoodleSvg.atom,
+          size: 18,
+          color: AppColors.primary,
+        ),
+        child: stats.subjectChartHasData
+            ? SubjectBarChart(data: stats.subjectData)
+            : const ChartEmptyState(
+          icon: Icons.science_outlined,
+          message: 'No practicals assigned yet',
+        ),
+      ),
+      _ChartPageSpec(
+        title: 'Completion Overview',
+        // Same approach — the website's exact Award (medal + ribbon)
+        // icon, not Material's trophy-cup emoji_events, which is a
+        // visibly different shape.
+        icon: const LucideDoodleIcon(
+          svg: LucideDoodleSvg.award,
+          size: 18,
+          color: AppColors.primary,
+        ),
+        child: stats.totalAssigned == 0
+            ? const ChartEmptyState(
+          icon: Icons.pie_chart_rounded,
+          message:
+          'No data yet — practicals will appear here once assigned',
+        )
+            : CompletionPieChart(
+          completed: stats.completedForPie,
+          pending: stats.pendingForPie,
+        ),
+      ),
+    ];
+
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.screenPadding,
+          10,
+          AppSpacing.screenPadding,
+          120,
+        ),
+        itemCount: sections.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 16),
+        itemBuilder: (context, index) {
+          final spec = sections[index];
+          return _CardShell(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    spec.icon,
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        spec.title,
+                        style: AppTextStyles.headingSmall.copyWith(
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                spec.child,
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ChartPageSpec {
+  const _ChartPageSpec({
+    required this.title,
+    required this.icon,
+    required this.child,
+  });
+
+  final String title;
+  final Widget icon;
+  final Widget child;
+}
+
+// ============================================================
+// Practicals tab — the practicals grid, isolated to its own tab so
+// it no longer compounds scroll length with everything else.
+// ============================================================
+
+class _PracticalsTab extends StatelessWidget {
+  const _PracticalsTab({required this.stats, required this.onRefresh});
+
+  final DashboardStats stats;
+  final Future<void> Function() onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.screenPadding,
+          10,
+          AppSpacing.screenPadding,
+          120,
+        ),
+        children: [
+          Row(
+            children: [
+              // The website's exact FlaskConical icon, not a Material
+              // approximation.
+              const LucideDoodleIcon(
+                svg: LucideDoodleSvg.flaskConical,
+                size: 17,
+                color: AppColors.primary,
+              ),
+              const SizedBox(width: 7),
               Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style:
-                AppTextStyles.headingSmall.copyWith(
+                'Your Practicals',
+                style: AppTextStyles.headingSmall.copyWith(
+                  fontSize: 14.5,
                   color: theme.colorScheme.onSurface,
                 ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style:
-                AppTextStyles.bodySmall.copyWith(
-                  color: theme.colorScheme
-                      .onSurfaceVariant,
-                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _PracticalsGrid(practicals: stats.recentPracticals),
+        ],
+      ),
+    );
+  }
+}
+
+/// Practicals stacked one below another as long, full-width cards —
+/// not a grid — so each card has room to show its title, subject,
+/// due date, and status without cramming into a half-width box.
+class _PracticalsGrid extends StatelessWidget {
+  const _PracticalsGrid({required this.practicals});
+
+  final List<StudentPractical> practicals;
+
+  @override
+  Widget build(BuildContext context) {
+    if (practicals.isEmpty) {
+      return const ChartEmptyState(
+        icon: Icons.science_outlined,
+        message:
+        "No practicals assigned yet\nYour teacher will assign practicals — they'll appear here",
+      );
+    }
+
+    return Column(
+      children: [
+        for (var i = 0; i < practicals.length; i++) ...[
+          if (i > 0) const SizedBox(height: 12),
+          _PracticalCard(practical: practicals[i]),
+        ],
+      ],
+    );
+  }
+}
+
+class _PracticalCard extends StatelessWidget {
+  const _PracticalCard({required this.practical});
+
+  final StudentPractical practical;
+
+  List<Color> get _subjectGradient {
+    switch (practical.subject.trim().toLowerCase()) {
+      case 'physics':
+        return const [Color(0xFF3B82F6), Color(0xFF6366F1)];
+      case 'chemistry':
+        return const [Color(0xFFF97316), Color(0xFFEC4899)];
+      case 'biology':
+        return const [Color(0xFF22C55E), Color(0xFF14B8A6)];
+      default:
+        return const [AppColors.primary, AppColors.primary];
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDone = practical.isCompleted;
+    final isStarted = practical.isInProgress;
+    final gradient = _subjectGradient;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: () {
+          // Jump straight into that practical's Virtual Lab screen
+          // (e.g. tapping a Biology practical opens the Biology Lab
+          // screen — hero + that subject's practicals list), same as
+          // the Virtual Labs hub's own subject cards. Falls back to
+          // the practical detail page directly if the subject string
+          // somehow doesn't match one of the three known labs.
+          final subject = labSubjectFromString(practical.subject);
+
+          Navigator.of(context).push(
+            AppPageRoute<void>(
+              builder: (_) => subject != null
+                  ? SubjectLabScreen(subject: subject)
+                  : LabDetailsScreen(practical: practical),
+            ),
+          );
+        },
+        // Shadow lives on this outer, unclipped box; the ClipRRect
+        // below it clips the actual card content (including the top
+        // gradient strip) to the same rounded rect so nothing —
+        // regardless of the strip's own corner treatment — can paint
+        // outside the card's rounded edge.
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
               ),
             ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(20),
+            child: Ink(
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: theme.dividerColor),
+              ),
+              // Every section below has a fixed height (the title slot
+              // is reserved at 2 lines' worth of space either way, and
+              // the bottom row's height always comes from the action
+              // label, which is always present) so all three cards
+              // come out the same height regardless of title length or
+              // whether an XP line applies.
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    height: 6,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: gradient,
+                      ),
+                      // No radius here — the ClipRRect above already
+                      // rounds the card's top corners, so this strip
+                      // just needs to fill edge-to-edge underneath it.
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: gradient,
+                                ),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: subjectLabIcon(
+                                practical.subject,
+                                size: 20,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const Spacer(),
+                            _StatusBadge(status: practical.status),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 37,
+                          child: Text(
+                            practical.practicalTitle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyles.bodyMedium.copyWith(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.onSurface,
+                              height: 1.3,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${practical.subject} • Due: ${practical.dueDate}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTextStyles.caption.copyWith(fontSize: 11.5),
+                        ),
+                        const SizedBox(height: 14),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                isDone
+                                    ? Icons.check_circle_rounded
+                                    : Icons.play_arrow_rounded,
+                                size: 15,
+                                color: isDone
+                                    ? AppColors.success
+                                    : AppColors.info,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                isDone
+                                    ? 'Completed'
+                                    : (isStarted ? 'Continue' : 'Start'),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: isDone
+                                      ? AppColors.success
+                                      : AppColors.info,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -1211,84 +1497,38 @@ class _QuickActionCard extends StatelessWidget {
   }
 }
 
-class _AiAssistantBanner extends StatelessWidget {
-  const _AiAssistantBanner({
-    required this.onTap,
-  });
+class _StatusBadge extends StatelessWidget {
+  const _StatusBadge({required this.status});
 
-  final VoidCallback onTap;
+  final String status;
 
   @override
   Widget build(BuildContext context) {
+    Color color;
+    switch (status.trim().toLowerCase()) {
+      case 'completed':
+        color = AppColors.success;
+        break;
+      case 'in progress':
+        color = AppColors.info;
+        break;
+      default:
+        color = AppColors.warning;
+    }
+
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            AppColors.secondary.withValues(
-              alpha: 0.96,
-            ),
-            AppColors.primary,
-          ],
-        ),
-        borderRadius: BorderRadius.circular(26),
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(
-                alpha: 0.16,
-              ),
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: const Icon(
-              Icons.smart_toy_rounded,
-              color: Colors.white,
-              size: 29,
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment:
-              CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Need help with a lab?',
-                  style:
-                  AppTextStyles.headingSmall.copyWith(
-                    color: Colors.white,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Ask the AI assistant about science concepts, safety, or procedures.',
-                  style:
-                  AppTextStyles.bodySmall.copyWith(
-                    color: Colors.white.withValues(
-                      alpha: 0.82,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          IconButton.filled(
-            onPressed: onTap,
-            style: IconButton.styleFrom(
-              backgroundColor: Colors.white,
-              foregroundColor:
-              AppColors.primaryDark,
-            ),
-            icon: const Icon(
-              Icons.arrow_forward_rounded,
-            ),
-          ),
-        ],
+      child: Text(
+        status,
+        style: TextStyle(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
       ),
     );
   }
@@ -1299,28 +1539,21 @@ class _DashboardLoadingView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Center(
-      child: CircularProgressIndicator(),
-    );
+    return const Center(child: CircularProgressIndicator());
   }
 }
 
 class _DashboardErrorView extends StatelessWidget {
-  const _DashboardErrorView({
-    required this.message,
-    required this.onRetry,
-  });
+  const _DashboardErrorView({required this.message, this.onRetry});
 
   final String message;
-  final Future<void> Function() onRetry;
+  final Future<void> Function()? onRetry;
 
   @override
   Widget build(BuildContext context) {
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(
-          AppSpacing.screenPadding,
-        ),
+        padding: const EdgeInsets.all(AppSpacing.screenPadding),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1341,14 +1574,14 @@ class _DashboardErrorView extends StatelessWidget {
               textAlign: TextAlign.center,
               style: AppTextStyles.bodyMedium,
             ),
-            const SizedBox(height: 22),
-            FilledButton.icon(
-              onPressed: onRetry,
-              icon: const Icon(
-                Icons.refresh_rounded,
+            if (onRetry != null) ...[
+              const SizedBox(height: 22),
+              FilledButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Try Again'),
               ),
-              label: const Text('Try Again'),
-            ),
+            ],
           ],
         ),
       ),

@@ -1,26 +1,29 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
-import '../../core/constants/app_colors.dart';
-import '../../core/constants/app_spacing.dart';
-import '../../core/theme/app_text_styles.dart';
+import '../../core/widgets/app_buttons.dart';
+import '../../core/widgets/app_snackbar.dart';
+import '../../core/widgets/floating_background.dart';
+import '../../core/widgets/glass_card.dart';
+import '../../core/widgets/modern_text_field.dart';
+import '../../core/widgets/sign_in_header.dart';
+
 import '../../services/auth_service.dart';
+
 import '../student/student_shell.dart';
 import '../teacher/teacher_dashboard_screen.dart';
 import 'change_password_screen.dart';
 
-enum UserRole {
-  student,
-  teacher,
-}
-
+/// Generic email/password + Google sign-in screen, used for any role
+/// other than student (e.g. teacher). For the student flow, use
+/// [StudentSignInScreen] instead, which matches the web app's design.
 class SignInScreen extends StatefulWidget {
   const SignInScreen({
     super.key,
-    required this.role,
+    required this.selectedRole,
   });
 
-  final UserRole role;
+  final String selectedRole;
 
   @override
   State<SignInScreen> createState() => _SignInScreenState();
@@ -28,27 +31,209 @@ class SignInScreen extends StatefulWidget {
 
 class _SignInScreenState extends State<SignInScreen> {
   final _formKey = GlobalKey<FormState>();
+
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+
   final AuthService _authService = AuthService();
 
-  bool _isLoading = false;
+  final FocusNode _emailFocus = FocusNode();
+  final FocusNode _passwordFocus = FocusNode();
+
   bool _obscurePassword = true;
-  String? _errorMessage;
 
-  bool get _isStudent => widget.role == UserRole.student;
+  bool _loading = false;
+  bool _googleLoading = false;
 
-  Color get _roleColor {
-    return _isStudent ? AppColors.student : AppColors.teacher;
+  String get _roleLabel {
+    if (widget.selectedRole.isEmpty) {
+      return 'Account';
+    }
+
+    return widget.selectedRole[0].toUpperCase() +
+        widget.selectedRole.substring(1);
   }
 
-  String get _roleTitle {
-    return _isStudent ? 'Student Sign In' : 'Teacher Sign In';
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+
+    _emailFocus.dispose();
+    _passwordFocus.dispose();
+
+    super.dispose();
   }
 
-  String get _selectedRole {
-    return _isStudent ? 'student' : 'teacher';
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isBusy = _loading || _googleLoading;
+
+    return Scaffold(
+      resizeToAvoidBottomInset: false,
+      backgroundColor: theme.scaffoldBackgroundColor,
+      body: SafeArea(
+        child: FloatingBackground(
+          child: GestureDetector(
+            onTap: () {
+              FocusScope.of(context).unfocus();
+            },
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 20,
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 430),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(height: 12),
+                      SignInHeader(roleName: _roleLabel),
+                      const SizedBox(height: 26),
+                      GlassCard(
+                        padding: const EdgeInsets.all(24),
+                        child: Form(
+                          key: _formKey,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ModernTextField(
+                                controller: _emailController,
+                                focusNode: _emailFocus,
+                                keyboardType: TextInputType.emailAddress,
+                                textInputAction: TextInputAction.next,
+                                hint: 'name@example.com',
+                                label: 'Email address',
+                                icon: Icons.mail_outline_rounded,
+                                enabled: !isBusy,
+                                onFieldSubmitted: (_) {
+                                  FocusScope.of(context)
+                                      .requestFocus(_passwordFocus);
+                                },
+                                validator: (value) {
+                                  if (value == null ||
+                                      value.trim().isEmpty) {
+                                    return 'Please enter your email.';
+                                  }
+                                  return null;
+                                },
+                              ),
+                              const SizedBox(height: 18),
+                              ModernTextField(
+                                controller: _passwordController,
+                                focusNode: _passwordFocus,
+                                obscureText: _obscurePassword,
+                                textInputAction: TextInputAction.done,
+                                hint: 'Enter your password',
+                                label: 'Password',
+                                icon: Icons.lock_outline_rounded,
+                                enabled: !isBusy,
+                                suffixIcon: IconButton(
+                                  splashRadius: 20,
+                                  icon: Icon(
+                                    _obscurePassword
+                                        ? Icons.visibility_outlined
+                                        : Icons.visibility_off_outlined,
+                                  ),
+                                  onPressed: () {
+                                    setState(() {
+                                      _obscurePassword = !_obscurePassword;
+                                    });
+                                  },
+                                ),
+                                onFieldSubmitted: (_) => _signIn(),
+                                validator: (value) {
+                                  if (value == null || value.isEmpty) {
+                                    return 'Please enter your password.';
+                                  }
+                                  return null;
+                                },
+                              ),
+                              const SizedBox(height: 10),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton(
+                                  onPressed: isBusy ? null : _forgotPassword,
+                                  child: const Text('Forgot password?'),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              AppPrimaryButton(
+                                label: 'Sign In',
+                                icon: Icons.login_rounded,
+                                isLoading: _loading,
+                                onPressed: isBusy ? null : _signIn,
+                              ),
+                              const SizedBox(height: 26),
+                              Row(
+                                children: const [
+                                  Expanded(child: Divider()),
+                                  Padding(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                    ),
+                                    child: Text('or'),
+                                  ),
+                                  Expanded(child: Divider()),
+                                ],
+                              ),
+                              const SizedBox(height: 24),
+                              SizedBox(
+                                width: double.infinity,
+                                height: 56,
+                                child: OutlinedButton.icon(
+                                  onPressed: isBusy ? null : _googleSignIn,
+                                  icon: _googleLoading
+                                      ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                      : Image.network(
+                                    'https://developers.google.com/identity/images/g-logo.png',
+                                    width: 22,
+                                    errorBuilder: (
+                                        context,
+                                        error,
+                                        stackTrace,
+                                        ) {
+                                      return const Icon(
+                                        Icons.g_mobiledata_rounded,
+                                        size: 26,
+                                      );
+                                    },
+                                  ),
+                                  label: Text(
+                                    _googleLoading
+                                        ? 'Signing in...'
+                                        : 'Continue with Google',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
+
+  //==========================================================
+  // SIGN IN
+  //==========================================================
 
   Future<void> _signIn() async {
     FocusScope.of(context).unfocus();
@@ -58,23 +243,21 @@ class _SignInScreenState extends State<SignInScreen> {
     }
 
     setState(() {
-      _isLoading = true;
-      _errorMessage = null;
+      _loading = true;
     });
 
     try {
-      final userData = await _authService.signIn(
+      final user = await _authService.signIn(
         email: _emailController.text.trim(),
         password: _passwordController.text,
-        selectedRole: _selectedRole,
+        selectedRole: widget.selectedRole,
       );
 
-      if (!mounted) {
-        return;
-      }
+      if (!mounted) return;
 
-      if (_isStudent && !userData.passwordChanged) {
-        Navigator.of(context).pushReplacement(
+      if (!user.passwordChanged) {
+        Navigator.pushReplacement(
+          context,
           MaterialPageRoute(
             builder: (_) => ChangePasswordScreen(
               authService: _authService,
@@ -85,282 +268,123 @@ class _SignInScreenState extends State<SignInScreen> {
         return;
       }
 
-      final Widget destination;
-
-      if (_isStudent) {
-        destination = const StudentShell();
-      } else {
-        destination = const TeacherDashboardScreen();
-      }
-
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(
-          builder: (_) => destination,
-        ),
-            (route) => false,
+      _goToDestination();
+    } on FirebaseAuthException catch (e) {
+      AppSnackbar.showError(
+        context,
+        e.message ?? 'Unable to sign in.',
       );
-    } on FirebaseAuthException catch (error) {
-      if (!mounted) {
-        return;
-      }
-
-      setState(() {
-        _errorMessage = _firebaseErrorMessage(error.code);
-      });
-    } on FirebaseException catch (error) {
-      if (!mounted) {
-        return;
-      }
-
-      setState(() {
-        _errorMessage =
-            error.message ?? 'Unable to read your account information.';
-      });
-    } on AuthServiceException catch (error) {
-      if (!mounted) {
-        return;
-      }
-
-      setState(() {
-        _errorMessage = error.message;
-      });
+    } on AuthServiceException catch (e) {
+      AppSnackbar.showError(context, e.message);
     } catch (_) {
-      if (!mounted) {
-        return;
-      }
+      AppSnackbar.showError(
+        context,
+        'Something went wrong. Please try again.',
+      );
+    }
 
+    if (mounted) {
       setState(() {
-        _errorMessage = 'Something went wrong. Please try again.';
+        _loading = false;
       });
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
     }
   }
 
-  String _firebaseErrorMessage(String code) {
-    switch (code) {
-      case 'invalid-email':
-        return 'Please enter a valid email address.';
+  //==========================================================
+  // FORGOT PASSWORD
+  //==========================================================
 
-      case 'user-not-found':
-      case 'wrong-password':
-      case 'invalid-credential':
-        return 'The email or password is incorrect.';
+  Future<void> _forgotPassword() async {
+    if (_emailController.text.trim().isEmpty) {
+      AppSnackbar.showInfo(
+        context,
+        'Enter your email address first.',
+      );
+      return;
+    }
 
-      case 'user-disabled':
-        return 'This account has been disabled.';
+    try {
+      await _authService.sendPasswordResetEmail(
+        email: _emailController.text.trim(),
+      );
 
-      case 'too-many-requests':
-        return 'Too many attempts. Please try again later.';
+      if (!mounted) return;
 
-      case 'network-request-failed':
-        return 'Please check your internet connection.';
+      AppSnackbar.showSuccess(
+        context,
+        'Password reset email has been sent.',
+      );
+    } catch (e) {
+      if (!mounted) return;
 
-      default:
-        return 'Unable to sign in. Please try again.';
+      AppSnackbar.showError(context, e.toString());
     }
   }
 
-  @override
-  void dispose() {
-    _emailController.dispose();
-    _passwordController.dispose();
-    super.dispose();
-  }
+  //==========================================================
+  // GOOGLE SIGN IN
+  //==========================================================
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(
-            AppSpacing.screenPadding,
-          ),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 18),
+  Future<void> _googleSignIn() async {
+    setState(() {
+      _googleLoading = true;
+    });
 
-                Container(
-                  width: 70,
-                  height: 70,
-                  decoration: BoxDecoration(
-                    color: _roleColor.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Icon(
-                    _isStudent
-                        ? Icons.school_rounded
-                        : Icons.co_present_rounded,
-                    color: _roleColor,
-                    size: 38,
-                  ),
-                ),
+    try {
+      final user = await _authService.signInWithGoogle(
+        selectedRole: widget.selectedRole,
+      );
 
-                const SizedBox(height: 24),
+      if (!mounted) return;
 
-                Text(
-                  _roleTitle,
-                  style: AppTextStyles.headingLarge,
-                ),
-
-                const SizedBox(height: 8),
-
-                const Text(
-                  'Enter your existing LabeXplorer account details.',
-                  style: AppTextStyles.bodyMedium,
-                ),
-
-                const SizedBox(height: 32),
-
-                TextFormField(
-                  controller: _emailController,
-                  keyboardType: TextInputType.emailAddress,
-                  autofillHints: const [
-                    AutofillHints.email,
-                  ],
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'Email address',
-                    prefixIcon: Icon(
-                      Icons.email_outlined,
-                    ),
-                  ),
-                  validator: (value) {
-                    final email = value?.trim() ?? '';
-
-                    if (email.isEmpty) {
-                      return 'Please enter your email address.';
-                    }
-
-                    if (!email.contains('@')) {
-                      return 'Please enter a valid email address.';
-                    }
-
-                    return null;
-                  },
-                ),
-
-                const SizedBox(height: 16),
-
-                TextFormField(
-                  controller: _passwordController,
-                  obscureText: _obscurePassword,
-                  autofillHints: const [
-                    AutofillHints.password,
-                  ],
-                  textInputAction: TextInputAction.done,
-                  decoration: InputDecoration(
-                    labelText: 'Password',
-                    prefixIcon: const Icon(
-                      Icons.lock_outline_rounded,
-                    ),
-                    suffixIcon: IconButton(
-                      onPressed: () {
-                        setState(() {
-                          _obscurePassword = !_obscurePassword;
-                        });
-                      },
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                      ),
-                    ),
-                  ),
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Please enter your password.';
-                    }
-
-                    return null;
-                  },
-                  onFieldSubmitted: (_) => _signIn(),
-                ),
-
-                if (_errorMessage != null) ...[
-                  const SizedBox(height: 16),
-
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.error.withValues(
-                        alpha: 0.08,
-                      ),
-                      borderRadius: BorderRadius.circular(
-                        AppSpacing.radiusMedium,
-                      ),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(
-                          Icons.error_outline_rounded,
-                          color: AppColors.error,
-                          size: 20,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _errorMessage!,
-                            style: AppTextStyles.bodySmall.copyWith(
-                              color: AppColors.error,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-
-                const SizedBox(height: 24),
-
-                SizedBox(
-                  width: double.infinity,
-                  height: 54,
-                  child: ElevatedButton(
-                    onPressed: _isLoading ? null : _signIn,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _roleColor,
-                    ),
-                    child: _isLoading
-                        ? const SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.4,
-                        color: Colors.white,
-                      ),
-                    )
-                        : const Text(
-                      'Sign In',
-                      style: AppTextStyles.button,
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 20),
-
-                const Center(
-                  child: Text(
-                    'No sign-up is available in the mobile app.',
-                    textAlign: TextAlign.center,
-                    style: AppTextStyles.bodySmall,
-                  ),
-                ),
-              ],
+      if (!user.passwordChanged) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ChangePasswordScreen(
+              authService: _authService,
             ),
           ),
-        ),
-      ),
+        );
+
+        return;
+      }
+
+      _goToDestination();
+    } on FirebaseAuthException catch (e) {
+      AppSnackbar.showError(
+        context,
+        e.message ?? 'Google sign-in failed.',
+      );
+    } on AuthServiceException catch (e) {
+      AppSnackbar.showError(context, e.message);
+    } catch (_) {
+      AppSnackbar.showError(
+        context,
+        'Google sign-in failed. Please try again.',
+      );
+    }
+
+    if (mounted) {
+      setState(() {
+        _googleLoading = false;
+      });
+    }
+  }
+
+  //==========================================================
+  // NAVIGATION
+  //==========================================================
+
+  void _goToDestination() {
+    final destination = widget.selectedRole.toLowerCase() == 'student'
+        ? const StudentShell()
+        : const TeacherDashboardScreen();
+
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => destination),
+          (_) => false,
     );
   }
 }

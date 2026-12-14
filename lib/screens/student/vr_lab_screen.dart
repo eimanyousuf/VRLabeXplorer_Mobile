@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -5,9 +7,11 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../models/practical_result.dart';
 import '../../models/student_practical.dart';
 import '../../models/vr_scenario.dart';
 import '../../repositories/practical_repository.dart';
+import '../../services/practical_results_service.dart';
 
 class VrLabScreen extends StatefulWidget {
   const VrLabScreen({
@@ -25,6 +29,7 @@ class VrLabScreen extends StatefulWidget {
 
 class _VrLabScreenState extends State<VrLabScreen> {
   final PracticalRepository _repository = PracticalRepository();
+  final PracticalResultsService _resultsService = PracticalResultsService();
 
   late final WebViewController _controller;
 
@@ -34,6 +39,10 @@ class _VrLabScreenState extends State<VrLabScreen> {
   bool _labFinished = false;
   bool _isCompleting = false;
   bool _controlsVisible = true;
+
+  /// True while the result Unity reported is being saved.
+  bool _isSaving = false;
+  String? _saveError;
 
   @override
   void initState() {
@@ -123,7 +132,96 @@ class _VrLabScreenState extends State<VrLabScreen> {
       return;
     }
 
-    _controller.loadRequest(Uri.parse(url));
+    _loadScenario();
+  }
+
+  /// The VR scenario runs inside an iframe on a tiny host page — exactly
+  /// how the website's `UnityPractical.tsx` runs it. Unity reports the
+  /// student's result with `window.parent.postMessage(...)`, which only
+  /// reaches a listener when the scenario really is a child frame.
+  ///
+  /// Like the website, only messages from the scenario's own iframe and
+  /// exact origin are trusted, and only the two result messages are
+  /// forwarded to the app (through the LabeXplorerBridge channel).
+  void _loadScenario() {
+    final url = widget.scenario.resolvedUrl.trim();
+
+    if (url.isEmpty) return;
+
+    final uri = Uri.parse(url);
+    final origin = uri.hasAuthority ? uri.origin : null;
+
+    final html = '''<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden; }
+  iframe { display: block; width: 100%; height: 100%; border: 0; background: #000; }
+</style>
+</head>
+<body>
+<iframe id="unity" allow="fullscreen" scrolling="no"></iframe>
+<script>
+(function () {
+  var url = ${jsonEncode(url)};
+  var frame = document.getElementById('unity');
+  var unityOrigin = new URL(url, window.location.href).origin;
+
+  function fit() {
+    try {
+      var d = frame.contentDocument;
+      if (!d) return;
+      d.documentElement.style.overflow = 'hidden';
+      if (d.body) {
+        d.body.style.margin = '0';
+        d.body.style.padding = '0';
+        d.body.style.overflow = 'hidden';
+        d.body.style.backgroundColor = '#000000';
+      }
+      var canvas = d.querySelector('canvas');
+      if (canvas) {
+        canvas.style.width = '100vw';
+        canvas.style.height = '100vh';
+        canvas.style.display = 'block';
+        canvas.style.touchAction = 'none';
+      }
+      var container = d.querySelector('#unity-container');
+      if (container) {
+        container.style.width = '100vw';
+        container.style.height = '100vh';
+        container.style.position = 'fixed';
+        container.style.inset = '0';
+      }
+    } catch (e) {}
+  }
+
+  frame.addEventListener('load', fit);
+  frame.src = url;
+
+  window.addEventListener('message', function (event) {
+    if (event.origin !== unityOrigin) return;
+    if (event.source !== frame.contentWindow) return;
+
+    var data = event.data;
+    if (!data || typeof data !== 'object') return;
+
+    if (data.type === 'UNITY_SUBMIT_RESULT' || data.type === 'UNITY_DISCARD_ATTEMPT') {
+      LabeXplorerBridge.postMessage(JSON.stringify(data));
+    }
+  });
+
+  // App -> Unity (e.g. WEBSITE_SAVE_FAILED so Quit can be pressed again).
+  window.__toUnity = function (message) {
+    try { frame.contentWindow.postMessage(message, unityOrigin); } catch (e) {}
+  };
+})();
+</script>
+</body>
+</html>''';
+
+    _controller.loadHtmlString(html, baseUrl: origin);
   }
 
   Future<void> _injectMobileOptimisations() async {
@@ -158,6 +256,13 @@ class _VrLabScreenState extends State<VrLabScreen> {
   }
 
   void _handleVrMessage(JavaScriptMessage message) {
+    // The website's protocol: Unity sends a JSON object —
+    // UNITY_SUBMIT_RESULT (End Practical -> Quit) or
+    // UNITY_DISCARD_ATTEMPT (Pause Menu -> Quit).
+    if (_handleUnityMessage(message.message)) {
+      return;
+    }
+
     final value = message.message.trim().toUpperCase();
 
     switch (value) {
@@ -182,6 +287,99 @@ class _VrLabScreenState extends State<VrLabScreen> {
           });
         }
         break;
+    }
+  }
+
+  /// Returns true when [raw] was one of the two Unity result messages.
+  bool _handleUnityMessage(String raw) {
+    final trimmed = raw.trim();
+
+    if (!trimmed.startsWith('{')) return false;
+
+    Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      return false;
+    }
+
+    if (decoded is! Map) return false;
+
+    switch (decoded['type']) {
+      case 'UNITY_DISCARD_ATTEMPT':
+      // Pause Menu -> Quit: nothing is saved, the previous best stays.
+        if (!_isSaving && mounted) {
+          Navigator.of(context).pop();
+        }
+        return true;
+
+      case 'UNITY_SUBMIT_RESULT':
+        _saveUnityResult(decoded['payload']);
+        return true;
+    }
+
+    return false;
+  }
+
+  /// End Practical -> Quit: save first, leave only after a successful
+  /// save (website: `UnityPractical.tsx` + `submitPracticalResult`).
+  Future<void> _saveUnityResult(Object? payload) async {
+    if (_isSaving) return; // duplicate-submit guard
+
+    setState(() {
+      _isSaving = true;
+      _saveError = null;
+    });
+
+    try {
+      if (payload is! Map) {
+        throw const PracticalResultException(
+          'Invalid result received from the practical.',
+        );
+      }
+
+      final result = PracticalResult.fromJson(
+        Map<String, dynamic>.from(payload),
+      );
+
+      final saved = await _resultsService.submit(
+        practicalId: widget.practical.practicalId,
+        result: result,
+        unityUrl: widget.scenario.resolvedUrl,
+      );
+
+      if (!mounted) return;
+
+      HapticFeedback.mediumImpact();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Result saved — Best: ${saved.bestScore}/${saved.maxScore}',
+          ),
+        ),
+      );
+
+      Navigator.of(context).pop();
+    } catch (error) {
+      if (!mounted) return;
+
+      final message = error is FormatException
+          ? error.message
+          : error.toString();
+
+      setState(() {
+        _isSaving = false;
+        _saveError = message;
+      });
+
+      // Tell Unity so the student can press Quit again.
+      _controller.runJavaScript(
+        'window.__toUnity(${jsonEncode({
+          'type': 'WEBSITE_SAVE_FAILED',
+          'message': message,
+        })});',
+      );
     }
   }
 
@@ -295,9 +493,7 @@ class _VrLabScreenState extends State<VrLabScreen> {
       _labFinished = false;
     });
 
-    _controller.loadRequest(
-      Uri.parse(widget.scenario.resolvedUrl),
-    );
+    _loadScenario();
   }
 
   Future<void> _closeLab() async {
@@ -408,6 +604,77 @@ class _VrLabScreenState extends State<VrLabScreen> {
                     },
                     icon: const Icon(
                       Icons.fullscreen_exit_rounded,
+                    ),
+                  ),
+                ),
+              ),
+
+            if (_saveError != null)
+              Positioned(
+                left: 18,
+                right: 18,
+                top: 18,
+                child: SafeArea(
+                  child: Material(
+                    color: AppColors.error,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '$_saveError — Try End Practical → Quit again.',
+                              style: AppTextStyles.bodySmall.copyWith(
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () {
+                              setState(() {
+                                _saveError = null;
+                              });
+                            },
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            if (_isSaving)
+              Positioned.fill(
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  child: const Center(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 3,
+                            color: Colors.white,
+                          ),
+                        ),
+                        SizedBox(width: 14),
+                        Text(
+                          'Saving your result...',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),

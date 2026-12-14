@@ -1,10 +1,10 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
-import 'sign_in_screen.dart';
+import '../../core/widgets/website_floating_doodles.dart';
+import 'student_sign_in_screen.dart';
+import 'teacher_sign_in_screen.dart';
 
 class RoleSelectionScreen extends StatefulWidget {
   const RoleSelectionScreen({super.key});
@@ -18,7 +18,6 @@ class RoleSelectionScreen extends StatefulWidget {
 class _RoleSelectionScreenState extends State<RoleSelectionScreen>
     with TickerProviderStateMixin {
   late final AnimationController _entranceController;
-  late final AnimationController _floatingController;
 
   late final Animation<double> _fadeAnimation;
   late final Animation<Offset> _slideAnimation;
@@ -30,11 +29,6 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
     _entranceController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 700),
-    );
-
-    _floatingController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 8),
     );
 
     _fadeAnimation = CurvedAnimation(
@@ -53,11 +47,17 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
     );
 
     _entranceController.forward();
-
-    _floatingController.repeat();
   }
 
-  void _openSignIn(UserRole role) {
+  void _openStudentSignIn() {
+    _openScreen(const StudentSignInScreen());
+  }
+
+  void _openTeacherSignIn() {
+    _openScreen(const TeacherSignInScreen());
+  }
+
+  void _openScreen(Widget screen) {
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         transitionDuration: const Duration(
@@ -71,9 +71,7 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
             animation,
             secondaryAnimation,
             ) {
-          return SignInScreen(
-            role: role,
-          );
+          return screen;
         },
         transitionsBuilder: (
             context,
@@ -106,7 +104,6 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
   @override
   void dispose() {
     _entranceController.dispose();
-    _floatingController.dispose();
     super.dispose();
   }
 
@@ -120,12 +117,16 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
       body: Stack(
         children: [
           Positioned.fill(
-            child: _AnimatedScienceBackground(
-              controller: _floatingController,
+            child: WebsiteFloatingDoodles(
+              layout: _kRoleSelectionDoodleLayout,
               isDark: isDark,
+              lightGradientColors: const [
+                Color(0xFFE6F7F1), // soft mint green
+                Color(0xFFE3F2FD), // soft sky blue
+                Color(0xFFEAF6FB), // pale blue-green blend
+              ],
             ),
           ),
-
           SafeArea(
             child: LayoutBuilder(
               builder: (
@@ -166,12 +167,10 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
                           const Spacer(
                             flex: 3,
                           ),
-
                           _WelcomeSection(
                             isCompact: isShort,
                             isNarrow: isNarrow,
                           ),
-
                           SizedBox(
                             height: isVeryShort
                                 ? 20
@@ -179,7 +178,6 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
                                 ? 30
                                 : 40,
                           ),
-
                           _PortalCard(
                             height: cardHeight,
                             title: 'Student Portal',
@@ -190,13 +188,8 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
                               AppColors.primary,
                               AppColors.secondary,
                             ],
-                            onTap: () {
-                              _openSignIn(
-                                UserRole.student,
-                              );
-                            },
+                            onTap: _openStudentSignIn,
                           ),
-
                           SizedBox(
                             height: isVeryShort
                                 ? 10
@@ -204,7 +197,6 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
                                 ? 12
                                 : 14,
                           ),
-
                           _PortalCard(
                             height: cardHeight,
                             title: 'Teacher Portal',
@@ -216,17 +208,11 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen>
                               Color(0xFF0ABF9F),
                               AppColors.teacher,
                             ],
-                            onTap: () {
-                              _openSignIn(
-                                UserRole.teacher,
-                              );
-                            },
+                            onTap: _openTeacherSignIn,
                           ),
-
                           const Spacer(
                             flex: 4,
                           ),
-
                           const _AccountNotice(),
                         ],
                       ),
@@ -273,11 +259,9 @@ class _WelcomeSection extends StatelessWidget {
             letterSpacing: -0.7,
           ),
         ),
-
         SizedBox(
           height: isCompact ? 8 : 12,
         ),
-
         Text(
           'Choose the portal you want\nto continue with.',
           textAlign: TextAlign.center,
@@ -401,11 +385,9 @@ class _PortalCardState extends State<_PortalCard> {
                     size: isCompact ? 24 : 27,
                   ),
                 ),
-
                 const SizedBox(
                   width: 13,
                 ),
-
                 Expanded(
                   child: Column(
                     mainAxisAlignment:
@@ -428,11 +410,9 @@ class _PortalCardState extends State<_PortalCard> {
                           FontWeight.w800,
                         ),
                       ),
-
                       const SizedBox(
                         height: 3,
                       ),
-
                       Text(
                         widget.subtitle,
                         maxLines: 2,
@@ -453,11 +433,9 @@ class _PortalCardState extends State<_PortalCard> {
                     ],
                   ),
                 ),
-
                 const SizedBox(
                   width: 8,
                 ),
-
                 Container(
                   width: isCompact ? 34 : 38,
                   height: isCompact ? 34 : 38,
@@ -535,11 +513,9 @@ class _AccountNotice extends StatelessWidget {
               size: 20,
             ),
           ),
-
           const SizedBox(
             width: 11,
           ),
-
           Expanded(
             child: Text.rich(
               TextSpan(
@@ -575,228 +551,30 @@ class _AccountNotice extends StatelessWidget {
   }
 }
 
-class _AnimatedScienceBackground
-    extends StatelessWidget {
-  const _AnimatedScienceBackground({
-    required this.controller,
-    required this.isDark,
-  });
-
-  final AnimationController controller;
-  final bool isDark;
-
-  @override
-  Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (
-          context,
-          child,
-          ) {
-        final value =
-            controller.value * math.pi * 2;
-
-        return ColoredBox(
-          color: isDark
-              ? AppColors.darkBackground
-              : AppColors.background,
-          child: Stack(
-            children: [
-              Positioned(
-                top: -size.width * 0.24,
-                right: -size.width * 0.18,
-                child: _GlowCircle(
-                  size: size.width * 0.62,
-                  color:
-                  AppColors.scienceBlue,
-                  opacity:
-                  isDark ? 0.12 : 0.055,
-                ),
-              ),
-
-              Positioned(
-                bottom: -size.width * 0.30,
-                left: -size.width * 0.18,
-                child: _GlowCircle(
-                  size: size.width * 0.68,
-                  color:
-                  AppColors.scienceCyan,
-                  opacity:
-                  isDark ? 0.11 : 0.06,
-                ),
-              ),
-
-              Positioned(
-                top: size.height * 0.07 +
-                    math.sin(value) * 7,
-                left: 25 +
-                    math.cos(value) * 4,
-                child: Transform.rotate(
-                  angle:
-                  -0.18 + math.sin(value) * 0.04,
-                  child: Icon(
-                    Icons.biotech_outlined,
-                    size: size.width * 0.17,
-                    color: AppColors.primary
-                        .withValues(
-                      alpha:
-                      isDark ? 0.11 : 0.10,
-                    ),
-                  ),
-                ),
-              ),
-
-              Positioned(
-                top: size.height * 0.08 +
-                    math.cos(value * 0.85) * 6,
-                right: 27 +
-                    math.sin(value * 0.85) * 4,
-                child: Transform.rotate(
-                  angle:
-                  0.18 + math.cos(value) * 0.04,
-                  child: Icon(
-                    Icons.science_outlined,
-                    size: size.width * 0.15,
-                    color: AppColors.secondary
-                        .withValues(
-                      alpha:
-                      isDark ? 0.11 : 0.09,
-                    ),
-                  ),
-                ),
-              ),
-
-              Positioned(
-                top: size.height * 0.34 +
-                    math.sin(
-                      value + 1.4,
-                    ) *
-                        8,
-                right: 8 +
-                    math.cos(
-                      value + 1.4,
-                    ) *
-                        4,
-                child: Transform.rotate(
-                  angle:
-                  -0.18 + math.sin(value) * 0.05,
-                  child: Icon(
-                    Icons.science_rounded,
-                    size: size.width * 0.15,
-                    color:
-                    AppColors.sciencePurple
-                        .withValues(
-                      alpha:
-                      isDark ? 0.10 : 0.075,
-                    ),
-                  ),
-                ),
-              ),
-
-              Positioned(
-                top: size.height * 0.42 +
-                    math.cos(
-                      value + 0.7,
-                    ) *
-                        7,
-                left: 17 +
-                    math.sin(
-                      value + 0.7,
-                    ) *
-                        5,
-                child: Icon(
-                  Icons.bubble_chart_outlined,
-                  size: size.width * 0.13,
-                  color: AppColors.primary
-                      .withValues(
-                    alpha:
-                    isDark ? 0.10 : 0.07,
-                  ),
-                ),
-              ),
-
-              Positioned(
-                bottom: size.height * 0.10 +
-                    math.sin(
-                      value + 2.2,
-                    ) *
-                        7,
-                right: 18 +
-                    math.cos(
-                      value + 2.2,
-                    ) *
-                        5,
-                child: Transform.rotate(
-                  angle: math.sin(value) * 0.04,
-                  child: Icon(
-                    Icons.hub_outlined,
-                    size: size.width * 0.14,
-                    color: AppColors.secondary
-                        .withValues(
-                      alpha:
-                      isDark ? 0.10 : 0.07,
-                    ),
-                  ),
-                ),
-              ),
-
-              Positioned(
-                bottom: size.height * 0.04 +
-                    math.cos(
-                      value + 1,
-                    ) *
-                        6,
-                left: 21 +
-                    math.sin(
-                      value + 1,
-                    ) *
-                        4,
-                child: Transform.rotate(
-                  angle:
-                  -0.16 + math.cos(value) * 0.04,
-                  child: Icon(
-                    Icons.local_drink_outlined,
-                    size: size.width * 0.15,
-                    color: AppColors.scienceCyan
-                        .withValues(
-                      alpha:
-                      isDark ? 0.10 : 0.075,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _GlowCircle extends StatelessWidget {
-  const _GlowCircle({
-    required this.size,
-    required this.color,
-    required this.opacity,
-  });
-
-  final double size;
-  final Color color;
-  final double opacity;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: color.withValues(
-          alpha: opacity,
-        ),
-        shape: BoxShape.circle,
-      ),
-    );
-  }
-}
+//==============================================================
+// ROLE SELECTION DOODLE LAYOUT
+//==============================================================
+//
+// Uses the shared WebsiteFloatingDoodles widget (see
+// core/widgets/website_floating_doodles.dart) — same icons, colors and
+// motion as the website's LandingPage (density="high", 15 icons,
+// colorScheme="mixed"), but positioned to stay clear of the welcome
+// text and the two portal cards, which run almost the full height of
+// this screen.
+const List<WebsiteDoodleSpec> _kRoleSelectionDoodleLayout = [
+  WebsiteDoodleSpec(top: 0.04, left: 0.10, size: 30, rotationDeg: -12, delaySeconds: 0.0, speedSeconds: 7.0),
+  WebsiteDoodleSpec(top: 0.05, left: 0.85, size: 24, rotationDeg: 18, delaySeconds: 0.6, speedSeconds: 8.5),
+  WebsiteDoodleSpec(top: 0.03, left: 0.45, size: 18, rotationDeg: 6, delaySeconds: 1.1, speedSeconds: 6.2),
+  WebsiteDoodleSpec(top: 0.15, left: 0.05, size: 22, rotationDeg: 10, delaySeconds: 1.4, speedSeconds: 7.8),
+  WebsiteDoodleSpec(top: 0.18, left: 0.90, size: 26, rotationDeg: -14, delaySeconds: 0.4, speedSeconds: 8.2),
+  WebsiteDoodleSpec(top: 0.32, left: 0.04, size: 20, rotationDeg: 16, delaySeconds: 1.7, speedSeconds: 6.9),
+  WebsiteDoodleSpec(top: 0.36, left: 0.92, size: 24, rotationDeg: -10, delaySeconds: 0.2, speedSeconds: 9.1),
+  WebsiteDoodleSpec(top: 0.50, left: 0.03, size: 18, rotationDeg: 8, delaySeconds: 0.9, speedSeconds: 7.3),
+  WebsiteDoodleSpec(top: 0.52, left: 0.94, size: 22, rotationDeg: -18, delaySeconds: 1.9, speedSeconds: 8.6),
+  WebsiteDoodleSpec(top: 0.66, left: 0.05, size: 24, rotationDeg: 12, delaySeconds: 0.5, speedSeconds: 6.4),
+  WebsiteDoodleSpec(top: 0.68, left: 0.90, size: 20, rotationDeg: -8, delaySeconds: 1.2, speedSeconds: 8.9),
+  WebsiteDoodleSpec(top: 0.82, left: 0.08, size: 20, rotationDeg: 14, delaySeconds: 0.8, speedSeconds: 7.1),
+  WebsiteDoodleSpec(top: 0.84, left: 0.88, size: 26, rotationDeg: -16, delaySeconds: 1.6, speedSeconds: 9.4),
+  WebsiteDoodleSpec(top: 0.94, left: 0.30, size: 18, rotationDeg: 6, delaySeconds: 0.3, speedSeconds: 6.7),
+  WebsiteDoodleSpec(top: 0.96, left: 0.62, size: 20, rotationDeg: -10, delaySeconds: 1.0, speedSeconds: 8.0),
+];

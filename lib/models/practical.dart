@@ -17,21 +17,92 @@ class Practical {
   final String status;
   final DateTime? createdAt;
 
-  bool get isActive => status.toLowerCase() == 'active';
+  String get normalizedStatus {
+    return status.trim().toLowerCase();
+  }
+
+  bool get isActive {
+    return normalizedStatus == 'active';
+  }
+
+  bool get isInactive {
+    return normalizedStatus == 'inactive';
+  }
 
   factory Practical.fromFirestore(
       DocumentSnapshot<Map<String, dynamic>> document,
       ) {
-    final data = document.data() ?? {};
+    final data = document.data() ?? const <String, dynamic>{};
 
     return Practical(
       id: document.id,
-      title: data['title']?.toString() ?? 'Untitled practical',
-      subject: data['subject']?.toString() ?? '',
-      gradeLevel: data['gradeLevel']?.toString() ?? '',
-      status: data['status']?.toString() ?? '',
-      createdAt: _readDate(data['createdAt']),
+      title: _readString(
+        data,
+        const ['title', 'practicalTitle', 'name'],
+        fallback: 'Untitled practical',
+      ),
+      subject: _readString(
+        data,
+        const ['subject'],
+      ),
+      gradeLevel: _readString(
+        data,
+        const ['gradeLevel', 'grade', 'class'],
+      ),
+      status: _readString(
+        data,
+        const ['status'],
+        fallback: 'Inactive',
+      ),
+      createdAt: _readDate(
+        data['createdAt'],
+      ),
     );
+  }
+
+  Practical copyWith({
+    String? id,
+    String? title,
+    String? subject,
+    String? gradeLevel,
+    String? status,
+    DateTime? createdAt,
+  }) {
+    return Practical(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      subject: subject ?? this.subject,
+      gradeLevel: gradeLevel ?? this.gradeLevel,
+      status: status ?? this.status,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'title': title,
+      'subject': subject,
+      'gradeLevel': gradeLevel,
+      'status': status,
+      if (createdAt != null)
+        'createdAt': Timestamp.fromDate(createdAt!),
+    };
+  }
+
+  static String _readString(
+      Map<String, dynamic> data,
+      List<String> keys, {
+        String fallback = '',
+      }) {
+    for (final key in keys) {
+      final value = data[key]?.toString().trim() ?? '';
+
+      if (value.isNotEmpty) {
+        return value;
+      }
+    }
+
+    return fallback;
   }
 
   static DateTime? _readDate(dynamic value) {
@@ -39,8 +110,14 @@ class Practical {
       return value.toDate();
     }
 
-    if (value is String) {
-      return DateTime.tryParse(value);
+    if (value is DateTime) {
+      return value;
+    }
+
+    if (value is String && value.trim().isNotEmpty) {
+      return DateTime.tryParse(
+        value.trim(),
+      );
     }
 
     return null;

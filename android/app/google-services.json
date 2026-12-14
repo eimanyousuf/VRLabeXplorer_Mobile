@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "463569384686-4hm3lutdc65clrbv3brchk29ok9h409d.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.vrlabexplorer.vrlabexplorer_mobile",
+            "certificate_hash": "0803cbd93837e5261c6b5c06850e3572f8d22161"
+          }
+        },
+        {
           "client_id": "463569384686-r5uejcvgp6qmein17tmp70494l4civee.apps.googleusercontent.com",
           "client_type": 3
         }
@@ -29,6 +37,49 @@
             {
               "client_id": "463569384686-r5uejcvgp6qmein17tmp70494l4civee.apps.googleusercontent.com",
               "client_type": 3
+            },
+            {
+              "client_id": "463569384686-p4t22l3akuv30jejrqjmqt7ov4htq53v.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.vrlabexplorer.vrlabexplorerMobile"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:463569384686:android:691b9c99671ea1c4efefff",
+        "android_client_info": {
+          "package_name": "com.vrlabxplorer.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "463569384686-r5uejcvgp6qmein17tmp70494l4civee.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyArHAo0sKcyEHvl-c6QVqz_MwTA9-FeT10"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "463569384686-r5uejcvgp6qmein17tmp70494l4civee.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "463569384686-p4t22l3akuv30jejrqjmqt7ov4htq53v.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.vrlabexplorer.vrlabexplorerMobile"
+              }
             }
           ]
         }

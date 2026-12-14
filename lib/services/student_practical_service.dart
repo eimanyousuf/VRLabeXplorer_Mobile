@@ -15,6 +15,15 @@ class StudentPracticalService {
   final FirebaseFirestore _firestore;
   final FirebaseAuth _firebaseAuth;
 
+  static const String _studentPracticalsCollection =
+      'student_practicals';
+
+  static const String _assignmentsCollection =
+      'assignments';
+
+  static const String _activityLogsCollection =
+      'activity_logs';
+
   String get _currentStudentId {
     final user = _firebaseAuth.currentUser;
 
@@ -27,9 +36,10 @@ class StudentPracticalService {
     return user.uid;
   }
 
-  Stream<List<StudentPractical>> watchStudentPracticals() {
+  Stream<List<StudentPractical>>
+  watchStudentPracticals() {
     return _firestore
-        .collection('student_practicals')
+        .collection(_studentPracticalsCollection)
         .where(
       'studentId',
       isEqualTo: _currentStudentId,
@@ -40,16 +50,45 @@ class StudentPracticalService {
           .map(StudentPractical.fromFirestore)
           .toList();
 
-      practicals.sort((first, second) {
-        return first.practicalTitle
-            .toLowerCase()
-            .compareTo(
-          second.practicalTitle.toLowerCase(),
-        );
-      });
+      practicals.sort(
+            (first, second) =>
+            first.practicalTitle
+                .toLowerCase()
+                .compareTo(
+              second.practicalTitle
+                  .toLowerCase(),
+            ),
+      );
 
       return practicals;
     });
+  }
+
+  Future<List<StudentPractical>>
+  getStudentPracticals() async {
+    final snapshot = await _firestore
+        .collection(_studentPracticalsCollection)
+        .where(
+      'studentId',
+      isEqualTo: _currentStudentId,
+    )
+        .get();
+
+    final practicals = snapshot.docs
+        .map(StudentPractical.fromFirestore)
+        .toList();
+
+    practicals.sort(
+          (first, second) =>
+          first.practicalTitle
+              .toLowerCase()
+              .compareTo(
+            second.practicalTitle
+                .toLowerCase(),
+          ),
+    );
+
+    return practicals;
   }
 
   Future<void> startPractical(
@@ -59,73 +98,184 @@ class StudentPracticalService {
       return;
     }
 
-    final reference = _firestore
-        .collection('student_practicals')
+    _validatePracticalOwnership(practical);
+
+    final studentPracticalReference =
+    _firestore
+        .collection(
+      _studentPracticalsCollection,
+    )
         .doc(practical.id);
 
-    await reference.update({
-      'status': 'In Progress',
-      'startedAt': DateTime.now().toIso8601String(),
-    });
+    final activityLogReference = _firestore
+        .collection(_activityLogsCollection)
+        .doc();
 
-    await _writeActivityLog(
-      practical: practical,
-      action: 'started',
+    final batch = _firestore.batch();
+
+    batch.update(
+      studentPracticalReference,
+      {
+        'status': 'In Progress',
+        'startedAt':
+        FieldValue.serverTimestamp(),
+        'updatedAt':
+        FieldValue.serverTimestamp(),
+      },
     );
+
+    batch.set(
+      activityLogReference,
+      _buildActivityLogData(
+        practical: practical,
+        action: 'started',
+      ),
+    );
+
+    await batch.commit();
   }
 
   Future<void> markPracticalComplete(
       StudentPractical practical,
       ) async {
-    final batch = _firestore.batch();
-
-    final studentPracticalReference = _firestore
-        .collection('student_practicals')
-        .doc(practical.id);
-
-    batch.update(studentPracticalReference, {
-      'status': 'Completed',
-      'completedAt': DateTime.now().toIso8601String(),
-    });
-
-    if (practical.assignmentId.isNotEmpty) {
-      final assignmentReference = _firestore
-          .collection('assignments')
-          .doc(practical.assignmentId);
-
-      batch.update(assignmentReference, {
-        'status': 'Completed',
-      });
+    if (practical.isCompleted) {
+      return;
     }
 
-    await batch.commit();
+    _validatePracticalOwnership(practical);
 
-    await _writeActivityLog(
-      practical: practical,
-      action: 'completed',
+    final studentPracticalReference =
+    _firestore
+        .collection(
+      _studentPracticalsCollection,
+    )
+        .doc(practical.id);
+
+    final activityLogReference = _firestore
+        .collection(_activityLogsCollection)
+        .doc();
+
+    final batch = _firestore.batch();
+
+    batch.update(
+      studentPracticalReference,
+      {
+        'status': 'Completed',
+        'completedAt':
+        FieldValue.serverTimestamp(),
+        'updatedAt':
+        FieldValue.serverTimestamp(),
+      },
+    );
+
+    if (practical.assignmentId
+        .trim()
+        .isNotEmpty) {
+      final assignmentReference = _firestore
+          .collection(_assignmentsCollection)
+          .doc(practical.assignmentId);
+
+      batch.update(
+        assignmentReference,
+        {
+          'status': 'Completed',
+          'updatedAt':
+          FieldValue.serverTimestamp(),
+        },
+      );
+    }
+
+    batch.set(
+      activityLogReference,
+      _buildActivityLogData(
+        practical: practical,
+        action: 'completed',
+      ),
+    );
+
+    await batch.commit();
+  }
+
+  Future<void> recordPracticalOpened(
+      StudentPractical practical,
+      ) async {
+    _validatePracticalOwnership(practical);
+
+    await _firestore
+        .collection(_activityLogsCollection)
+        .add(
+      _buildActivityLogData(
+        practical: practical,
+        action: 'opened',
+      ),
     );
   }
 
-  Future<void> _writeActivityLog({
+  Future<void> recordPracticalResumed(
+      StudentPractical practical,
+      ) async {
+    _validatePracticalOwnership(practical);
+
+    await _firestore
+        .collection(_activityLogsCollection)
+        .add(
+      _buildActivityLogData(
+        practical: practical,
+        action: 'resumed',
+      ),
+    );
+  }
+
+  void _validatePracticalOwnership(
+      StudentPractical practical,
+      ) {
+    final currentStudentId =
+        _currentStudentId;
+
+    if (practical.studentId
+        .trim()
+        .isNotEmpty &&
+        practical.studentId !=
+            currentStudentId) {
+      throw const StudentPracticalException(
+        'You are not allowed to update this practical.',
+      );
+    }
+  }
+
+  Map<String, dynamic> _buildActivityLogData({
     required StudentPractical practical,
     required String action,
-  }) async {
+  }) {
     final user = _firebaseAuth.currentUser;
 
-    await _firestore.collection('activity_logs').add({
-      'studentId': practical.studentId,
-      'studentName': user?.displayName ?? '',
+    return {
+      'studentId': _currentStudentId,
+      'studentName':
+      user?.displayName?.trim() ?? '',
+      'studentEmail':
+      user?.email?.trim() ?? '',
       'action': action,
-      'practicalId': practical.practicalId,
-      'practicalTitle': practical.practicalTitle,
+      'practicalId':
+      practical.practicalId,
+      'studentPracticalId':
+      practical.id,
+      'assignmentId':
+      practical.assignmentId,
+      'practicalTitle':
+      practical.practicalTitle,
       'subject': practical.subject,
-      'timestamp': FieldValue.serverTimestamp(),
-    });
+      'timestamp':
+      FieldValue.serverTimestamp(),
+    };
   }
 }
 
-class StudentPracticalException implements Exception {
-  const StudentPracticalException(this.message);
+class StudentPracticalException
+    implements Exception {
+  const StudentPracticalException(
+      this.message,
+      );
 
   final String message;
 
